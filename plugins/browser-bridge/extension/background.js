@@ -86,6 +86,7 @@ const LEASE_KEY = "ag:leaseTabId";
 let leaseTabId = null;
 let leaseWindowId = null;
 let leaseCreating = null;
+let leaseInvalidation = null; // { tabId, reason, at } 最近一次租约失效的原因，供 browser_status 排查
 
 async function loadLeaseId() {
   try {
@@ -115,17 +116,54 @@ async function persistLease(id, windowId = null) {
   } catch (e) { /* 持久化只用于扩展重载后复用 */ }
 }
 
+/**
+ * 让旧租约失效：清掉指针、原生调试提示条与 CDP 附加，只释放归属关系。
+ * 绝不关闭、也不搬回被用户移走的标签页——那是用户自己的页面。
+ */
+async function releaseLeaseOwnership(reason, movedTab = null) {
+  const tabId = movedTab && movedTab.id != null ? Number(movedTab.id) : (leaseTabId == null ? null : Number(leaseTabId));
+  leaseInvalidation = {
+    tabId: tabId,
+    reason: reason,
+    at: Date.now(),
+    currentWindowId: movedTab && movedTab.windowId != null ? Number(movedTab.windowId) : null,
+    recordedWindowId: leaseWindowId,
+  };
+  if (tabId != null) {
+    bannerTabs.delete(tabId);
+    legacyBannerCleared.delete(tabId);
+    if (bannerTabId === tabId) bannerTabId = null;
+    await hideCursor(tabId).catch(() => {});
+    await Cdp.detach(tabId).catch(() => {});
+  }
+  await persistLease(null);
+}
+
+/**
+ * 取专属控制标签页，并校验它仍属于插件创建时记录的专属窗口。
+ * 归属记录缺失、窗口不匹配（用户把控制标签拖进了自己的窗口）或标签已不存在时，
+ * 旧租约作废并返回 null，由 ensureLeaseTab 另建一个后台窗口；
+ * 用户页面原样保留，不自动搬回、不关闭。
+ */
 async function getLeaseTab() {
   await leaseReady;
   if (leaseTabId == null) return null;
+  let tab = null;
   try {
-    const tab = await chrome.tabs.get(leaseTabId);
-    leaseWindowId = tab.windowId;
-    return tab;
+    tab = await chrome.tabs.get(leaseTabId);
   } catch (e) {
     await persistLease(null);
     return null;
   }
+  if (leaseWindowId == null) {
+    await releaseLeaseOwnership("missing-window-record", tab);
+    return null;
+  }
+  if (Number(tab.windowId) !== Number(leaseWindowId)) {
+    await releaseLeaseOwnership("window-moved", tab);
+    return null;
+  }
+  return tab;
 }
 
 const LEASE_GROUP_TITLE = "谷谷嘎嘎控制中";
@@ -243,6 +281,9 @@ async function controlTabFor(args = {}) {
  * Chrome / Edge 只有在 chrome.debugger 附加到标签页时才会显示标准提示条；
  * 页面脚本动作本身不触发它。因此这里主动附加 CDP，让原生提示条在第一次
  * 控制动作就出现，而不是额外绘制一条页面顶栏。
+ *
+ * 注意：这里不碰页面受控指针。截图、读取、快照、等待与状态查询都不应该
+ * 改变指针位置，指针只在真正的动作（点击/输入/滚动/悬停）里出现。
  */
 async function ensureNativeControlBar(tabId) {
   try {
@@ -257,13 +298,12 @@ async function ensureNativeControlBar(tabId) {
 }
 
 /**
- * 控制类工具取标签页时点亮浏览器原生调试提示条与页面鼠标。
- * 原生提示条附加失败（受保护页面、标签页已关闭等）不会抛出。
+ * 控制类工具取标签页：只记录控制对象并点亮原生调试提示条。
+ * 指针位置由具体动作决定，取标签页本身不移动指针。
  */
 async function getControlTab(args = {}) {
   const tab = await controlTabFor(args);
   await setControlTab(tab.id);
-  await showCursorCenter(tab.id, "control");
   return tab;
 }
 
@@ -407,17 +447,9 @@ async function guardAfter(ctx) {
 
 async function showCursor(tabId, args) {
   try {
-    await pa(tabId, "cursorPoint", Object.assign({}, args, { persistent: true }));
+    await pa(tabId, "cursorPoint", Object.assign({}, args));
   } catch (e) {
     /* 鼠标视觉不能影响控制流程 */
-  }
-}
-
-async function showCursorCenter(tabId, action) {
-  try {
-    await pa(tabId, "cursorCenter", { action: action || "control", persistent: true });
-  } catch (e) {
-    /* 受保护页面 / 注入失败时忽略 */
   }
 }
 
@@ -786,8 +818,10 @@ const HANDLERS = {
       leaseWindow,
       leaseGroup,
       leaseCursor,
+      leaseWindowId: leaseWindowId,
+      leaseInvalidation: leaseInvalidation,
       cdpAttachedTabs: Cdp.attachedTabIds(),
-      note: "所有控制类工具默认作用于扩展自己的 leaseTab：它在专属后台窗口（创建时不抢焦点）内以「谷谷嘎嘎控制中」标签组打开、并在该窗口内激活，用户当前窗口与标签保持不变；常驻鼠标与原生调试提示条只在该后台页显示，默认不打扰用户。需要指定其他标签时显式传 tabId；browser_tabs activate 可显式前台化。首次控制会附加 CDP 以显示浏览器原生调试提示条。",
+      note: "所有控制类工具默认作用于扩展自己的 leaseTab：它在专属后台窗口（创建时不抢焦点）内以「谷谷嘎嘎控制中」标签组打开、并在该窗口内激活，用户当前窗口与标签保持不变。控制标签必须仍属于该专属窗口，被拖到用户窗口后旧租约立即失效（leaseInvalidation 会写明原因），插件不会搬回或关闭那个页面。页面受控指针只在点击/输入/滚动/悬停时出现，并按动作目标和上次位置绘制，动作反馈后约 3 秒淡出；截图、快照、读取、等待与状态查询不改变指针位置。需要指定其他标签时显式传 tabId；browser_tabs activate 是唯一会前置窗口的操作。首次控制会附加 CDP 以显示浏览器原生调试提示条。",
     };
   },
 
@@ -810,12 +844,11 @@ const HANDLERS = {
     }
     if (action === "activate") {
       const t = await getTab(args, { preferLease: true });
+      // activate 是用户显式要求的「把标签页放到前台」，这里才允许前置窗口；
+      // 普通控制动作不会走这条路径。
       await chrome.tabs.update(t.id, { active: true });
       try { await chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
-      if (leaseTabId === t.id) {
-        await setControlTab(t.id);
-        await showCursorCenter(t.id, "control");
-      }
+      if (leaseTabId === t.id) await setControlTab(t.id);
       return {
         ok: true, activated: t.id, url: t.url, title: t.title,
         controlled: leaseTabId === t.id,
@@ -839,7 +872,6 @@ const HANDLERS = {
       const t = await createLeaseTab(url);
       await waitComplete(t.id, 8000);
       await setControlTab(t.id);
-      await showCursorCenter(t.id, "open");
       const after = await chrome.tabs.get(t.id);
       return {
         ok: true, created: t.id, url: after.url, title: after.title,
@@ -859,7 +891,6 @@ const HANDLERS = {
       await waitComplete(t.id, 20000);
       const after = await chrome.tabs.get(t.id);
       await setControlTab(t.id);
-      await showCursorCenter(t.id, "open");
       if ((!after.url || after.url === "about:blank") && url !== "about:blank") {
         return { ok: false, error: "浏览器没有接受这个地址：" + url + "（可能是不支持的协议，或该地址被浏览器禁止访问）" };
       }
@@ -874,7 +905,6 @@ const HANDLERS = {
     const after = await waitComplete(tab.id, 20000);
     const final = after || (await chrome.tabs.get(tab.id));
     await setControlTab(tab.id);
-    await showCursorCenter(tab.id, "open");
     if (final.url === beforeUrl && url !== beforeUrl) {
       return {
         ok: false,
@@ -899,7 +929,6 @@ const HANDLERS = {
     const after = await waitComplete(tab.id, 15000);
     const final = after || (await chrome.tabs.get(tab.id));
     await setControlTab(tab.id);
-    await showCursorCenter(tab.id, "open");
     return { ok: true, action, tabId: tab.id, url: final.url, title: final.title, status: final.status };
   },
 
@@ -1660,9 +1689,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo && changeInfo.status === "complete" && bannerTabId === tabId) {
     setTimeout(() => {
       if (wsState !== "connected" || bannerTabId !== tabId) return;
-      setControlTab(tabId)
-        .then(() => showCursorCenter(tabId, "open"))
-        .catch(() => {});
+      // 导航后只恢复原生调试提示条，不再画中央占位指针：
+      // 指针停在原位置并随动作反馈淡出，不会因为导航跳回页面中央。
+      setControlTab(tabId).catch(() => {});
     }, 220);
   }
   if (

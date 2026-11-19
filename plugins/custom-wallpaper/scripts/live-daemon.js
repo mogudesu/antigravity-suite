@@ -45,6 +45,7 @@ const sockets = new Map();
 let connecting = null;
 let lastAttempt = 0;
 let messageId = 0;
+let missingPortWarned = false;
 
 async function connectAll() {
   const now = Date.now();
@@ -56,7 +57,14 @@ async function connectAll() {
 
   connecting = (async () => {
     const port = getDevToolsPort();
-    if (!port) return [];
+    if (!port) {
+      if (!missingPortWarned) {
+        missingPortWarned = true;
+        console.error('[Wallpaper] DevToolsActivePort not found. Antigravity v2.33+ may have started without --remote-debugging-port=0; please repair shortcuts or relaunch with CDP from the Starlight Console.');
+      }
+      return [];
+    }
+    missingPortWarned = false;
     const targets = await fetchTargets(port);
     const pages = (Array.isArray(targets) ? targets : []).filter((t) => isMainIdePage(t) && t.webSocketDebuggerUrl);
     const activeUrls = new Set(pages.map((p) => p.webSocketDebuggerUrl));

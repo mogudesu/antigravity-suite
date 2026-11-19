@@ -49,8 +49,11 @@ antigravity-browser-bridge/
 │   ├── open-edge-extension-setup.ps1  # 打开 edge://extensions 并定位扩展目录（支持 -DryRun）
 │   ├── dom-test.py             # 真实 Chromium 里验证页面动作层
 │   ├── banner-test.py          # 真实 Chromium 里验证提示条渲染、自动隐藏与多标签
-│   ├── banner-e2e.py           # 临时扩展 + 隔离端口验证分组标签页/常驻鼠标/CDP 生命周期（不碰 8767）
-│   ├── bg-window-e2e.py        # 临时扩展 + 隔离端口验证专属后台窗口不抢焦点（含 FOCUSLOG 逐步证据）
+│   ├── cursor-test.py          # 真实 Chromium 里验证指针渲染、穿透与 hide() 清理
+│   ├── pointer-regression.py   # 受控指针回归：读取不居中、3 秒淡出、无坐标保位、导航/重复注入/缩放
+│   ├── isolated-mode-e2e.py    # 隔离端口+临时配置：默认 isolated 无头不出可见窗口，modeSource 与工具 schema 核对
+│   ├── banner-e2e.py           # 临时扩展 + 隔离端口验证分组标签页/CDP 生命周期（不碰 8767）
+│   ├── bg-window-e2e.py        # 临时扩展 + 隔离端口验证专属后台窗口不抢焦点（含 FOCUSLOG 与租约失效证据）
 │   ├── validate-compiled-skill.js  # 校验录制编译产物与轨迹一致性，拦截「文档幻觉」SOP
 │   ├── replay-engine-unit.cjs  # 回放插值/过滤器/数组保留纯逻辑单测
 │   ├── replay-engine-e2e.py    # 真实扩展验证 loop/if/assert/retry/evaluate/多标签
@@ -199,11 +202,13 @@ Antigravity ──MCP(stdio JSON-RPC)──▶ mcp-server/server.js
 - 切换标签页或 WebSocket 断开会 `chrome.debugger.detach`，撤掉上一个标签页的原生提示条；再次控制时重新附加。
 - 想彻底不显示这条提示条：给浏览器加启动参数 `--silent-debugger-extension-api`。这是浏览器级调试开关，会静默所有基于 `chrome.debugger` 的扩展提示，请自行权衡。
 
-### 专属分组标签页与常驻鼠标
+### 专属分组标签页与受控指针
 
-控制类工具默认在**代理专属后台窗口内的标签页**（`leaseTab`）里工作。该窗口创建时不抢焦点（`focused:false`），leaseTab 在其窗口内为 active 以保证截图 surface；标签页自动加入名为 **「谷谷嘎嘎控制中」** 的紫色标签组。用户当前窗口与标签完全不变、不被打扰；想看控制过程时打开该后台窗口，即可看到常驻鼠标、action 标签与浏览器原生调试提示条。
+控制类工具默认在**代理专属后台窗口内的标签页**（`leaseTab`）里工作。该窗口创建时不抢焦点（`focused:false`），leaseTab 在其窗口内为 active 以保证截图 surface；标签页自动加入名为 **「谷谷嘎嘎控制中」** 的紫色标签组。用户当前窗口与标签完全不变、不被打扰；想看控制过程时打开该后台窗口，即可看到受控指针、action 标签与浏览器原生调试提示条。
 
-首次控制动作后，页面内显示**常驻鼠标**：打开/读取/等待显示在视口中央，点击/输入/滚动移动到目标元素或动作点，带青色光晕、圆环和“正在控制”标签；鼠标 `pointer-events:none`，不挡页面点击，空闲也不会消失，直到控制会话结束才清理。
+控制标签的归属是硬约束：它必须仍在插件创建时记录的专属窗口里。归属记录缺失、标签被用户拖进自己的窗口、或标签已被关闭时，旧租约立即失效（`browser_status` 的 `leaseInvalidation` 写明 `reason`：`missing-window-record` / `window-moved`），插件只释放归属关系并清理指针与 CDP，**不会搬回、也不会关闭**用户那个页面；后续控制会在新的专属后台窗口里重新开一个租约。
+
+受控指针只在真正的动作里出现：点击/输入/滚动/悬停按**目标坐标或动作点**绘制，带青色光晕、圆环与“点击/输入/滚动”标签；没有明确坐标的整页滚动沿用上一次位置，从未定位过就保持隐藏。**动作反馈结束后约 3 秒淡出**，不再常驻；`pointer-events:none`，不挡页面点击。截图、读取、快照、等待和状态查询都不改变指针位置，导航后也不会画回到视口中央。切换标签、CDP 断开、扩展断线与任务释放都会清掉指针与其定时器，重复注入也只保留一个实例。
 
 `browser_tabs new` / `browser_open newTab=true` 会在该后台窗口再创建一个分组专属标签页并成为 leaseTab；`browser_tabs list` 会返回 `groupId` 与 `leased` 标记。需要控制用户指定的标签时显式传 `tabId`；需要把代理页切到前台时显式 `browser_tabs activate`。受保护页面（`edge://`、`chrome://`、扩展商店、PDF 阅读器）无法注入或截图，扩展会静默跳过或返回明确错误，工具调用本身不受影响。
 
@@ -222,7 +227,7 @@ Antigravity ──MCP(stdio JSON-RPC)──▶ mcp-server/server.js
 
 需要注意：
 
-- 控制开始时扩展会在「谷谷嘎嘎控制中」分组标签页里主动附加 CDP，由浏览器显示标准调试提示条，首段为扩展名「谷谷嘎嘎正在控制你的浏览器」，并在页面内显示常驻跟随动作的鼠标箭头、青色光晕、圆环和点击/输入/滚动反馈；不再叠加额外页面顶栏。
+- 控制开始时扩展会在「谷谷嘎嘎控制中」分组标签页里主动附加 CDP，由浏览器显示标准调试提示条，首段为扩展名「谷谷嘎嘎正在控制你的浏览器」，并在页面内按动作点显示受控指针、青色光晕、圆环和点击/输入/滚动反馈（反馈结束约 3 秒淡出）；不再叠加额外页面顶栏。
 - 同一标签页打开着 DevTools 时无法附加 CDP，此时真实输入类工具会退回页面脚本兜底。
 - 扩展能操作你已登录的站点，**等于把这些站点的操作权交给了 Antigravity**。只在你自己信任的会话里用。
 - 想加一层保险：在扩展弹窗里设置一个令牌，并在 MCP 配置的 `env` 里加上 `"AG_BRIDGE_TOKEN": "<同一个令牌>"`，令牌不一致的连接会被拒绝。
@@ -282,21 +287,23 @@ npm run test:e2e          # 真装扩展 + 真 MCP 服务跑完整链路
 
 `test:dom`、`test:banner` 与 `test:e2e` 需要 `python3` 和 Playwright（`pip install playwright && playwright install chromium`）。
 
-本次交付前的实测结果（2026-11-10 本轮重跑：`self-test.cjs` 58/0、`banner-e2e.py` 51/0、`bg-window-e2e.py` 32/0、`replay-engine-unit.cjs` 9/0、`replay-engine-e2e.py` 18/0；其余为历史实测）：
+本轮（指针与租约修复）实测：`cursor-test.py` 17/0、`pointer-regression.py` 23/0、`bg-window-e2e.py` 50/0、`isolated-mode-e2e.py` 21/0。下表中未重跑的项为上一轮历史实测：
 
 | 测试 | 环境 | 结果 |
 | --- | --- | --- |
-| `self-test.cjs` | Node 25.2.0 (win32 x64) | 58 通过 / 0 失败 |
-| `relay-test.cjs` | Node 25.2.0，端口 8773（8767 被其他程序占用） | 22 通过 / 0 失败 |
-| `dom-test.py` | Playwright Chromium（headless，UTF-8 I/O） | 49 通过 / 0 失败 |
-| `cursor-test.py` | Playwright Chromium（headless，常驻鼠标） | 17 通过 / 0 失败 |
-| `banner-test.py` | Playwright Chromium（headless，含严格 CSP 页面） | 37 通过 / 0 失败 |
-| `banner-e2e.py` | 临时扩展 + 随机端口 + 独立浏览器配置 | 51 通过 / 0 失败 |
-| `bg-window-e2e.py` | headed Chromium + 随机端口 + 独立浏览器配置 | 32 通过 / 0 失败 |
-| `replay-engine-unit.cjs` | Node 25.2.0（纯逻辑，不开浏览器） | 9 通过 / 0 失败 |
-| `replay-engine-e2e.py` | 临时扩展 + 随机端口 + headed Chromium | 18 通过 / 0 失败 |
-| `e2e-test.py` | Playwright Chromium 加载真实扩展 | 未在本轮运行（8767 被其他程序占用；不向用户浏览器安装扩展） |
+| `self-test.cjs` | Node 25.2.0 (win32 x64) | 58 通过 / 0 失败（历史） |
+| `relay-test.cjs` | Node 25.2.0，端口 8773（8767 被其他程序占用） | 22 通过 / 0 失败（历史） |
+| `dom-test.py` | Playwright Chromium（headless，UTF-8 I/O） | 49 通过 / 0 失败（历史） |
+| `cursor-test.py` | Playwright Chromium（headless，指针渲染/hide） | 17 通过 / 0 失败 |
+| `pointer-regression.py` | Playwright Chromium（headless，读取不居中/淡出/无坐标/缩放） | 23 通过 / 0 失败 |
+| `isolated-mode-e2e.py` | 随机端口 + 临时配置（默认 isolated 无头） | 21 通过 / 0 失败 |
+| `banner-test.py` | Playwright Chromium（headless，含严格 CSP 页面） | 37 通过 / 0 失败（历史） |
+| `banner-e2e.py` | 临时扩展 + 随机端口 + 独立浏览器配置 | 51 通过 / 0 失败（历史） |
+| `bg-window-e2e.py` | headed Chromium + 随机端口 + 独立浏览器配置 | 50 通过 / 0 失败 |
+| `replay-engine-unit.cjs` | Node 25.2.0（纯逻辑，不开浏览器） | 9 通过 / 0 失败（历史） |
+| `replay-engine-e2e.py` | 临时扩展 + 随机端口 + headed Chromium | 18 通过 / 0 失败（历史） |
+| `e2e-test.py` | Playwright Chromium 加载真实扩展 | 未运行（8767 被其他程序占用；不向用户浏览器安装扩展） |
 
-端到端覆盖了：扩展自动连接 → 导航 → 快照取 ref → CDP 真实点击与输入（含受控输入兼容）→ 表单真的被提交 → 页面求值 → 下拉选择 → 取文本 → 截图（校验为合法 PNG）→ 控制台日志采集 → 滚动 → 等待元素 → 标签页新建/列出/关闭 → 无效 ref、未支持协议、受保护页面三类错误路径；`bg-window-e2e.py` 专属窗口专项覆盖了用户当前页不变、窗口不抢焦点、常驻鼠标、后台窗口截图、lease 创建/切换/关闭与断开清理；它在 service worker 里逐步记录 chrome API 调用前后的窗口 focused 状态（FOCUSLOG），可直接定位任何抢焦点回归。
+端到端覆盖了：扩展自动连接 → 导航 → 快照取 ref → CDP 真实点击与输入（含受控输入兼容）→ 表单真的被提交 → 页面求值 → 下拉选择 → 取文本 → 截图（校验为合法 PNG）→ 控制台日志采集 → 滚动 → 等待元素 → 标签页新建/列出/关闭 → 无效 ref、未支持协议、受保护页面三类错误路径；`bg-window-e2e.py` 专属窗口专项覆盖了用户当前页不变、窗口不抢焦点、后台窗口截图、lease 创建/切换/关闭与断开清理，并新增「点击非中央位置 → 截图 → 快照 → 读取 → 等待后指针仍在点击点」「3 秒后指针淡出」「控制标签被拖进用户窗口后 lease 失效且页面保留」三组断言；它在 service worker 里逐步记录 chrome API 调用前后的窗口 focused 状态（FOCUSLOG），可直接定位任何抢焦点回归。`pointer-regression.py` 另做源码级断言，防止 `cursorCenter` 或 `persistent:true` 这类居中/常驻逻辑被重新引入。
 
 `replay-engine-e2e.py` 覆盖录制回放引擎的结构化能力：`loop` 数组迭代、`evaluate` + `saveAs`、`assert`（含 soft）、`if` 分支、`retry` 失败回滚、`throttle`、`newTab`/`selectTab` 多标签、嵌套 `trace` 与 `failedPath` 断点回报。编译产物可用 `npm run validate:skill -- <skill目录>` 体检文档与轨迹是否一致。

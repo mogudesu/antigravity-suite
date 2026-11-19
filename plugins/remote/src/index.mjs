@@ -20,6 +20,7 @@ import { StateStore } from './store/state-store.mjs';
 import { ConversationIndex } from './bridge/conversation-index.mjs';
 import { Workbench } from './bridge/cdp-executor.mjs';
 import { discoverWorkbench } from './bridge/port-discovery.mjs';
+import { inspectAntigravityProcess, ensureShortcutsCdp, relaunchAntigravityWithCdp } from './bridge/launcher.mjs';
 import { RemoteHarness } from './harness/adapter.mjs';
 import { runCommand, parseCommand, helpText } from './harness/commands.mjs';
 import { WeixinBot } from './channels/weixin/weixin-bot.mjs';
@@ -440,25 +441,116 @@ async function proactiveTick() {
 
 // ---------------------------------------------------------------- 扫码
 
+const PROC_CACHE_TTL_MS = 5000;
+let procCache = { at: 0, value: null, pending: null };
+
+async function inspectAntigravityProcessCached({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && procCache.value && (now - procCache.at) < PROC_CACHE_TTL_MS) {
+    return procCache.value;
+  }
+  if (procCache.pending) return procCache.pending;
+  procCache.pending = (async () => {
+    try {
+      const value = await inspectAntigravityProcess();
+      procCache.value = value || { running: false, hasCdpSwitch: false };
+      procCache.at = Date.now();
+      return procCache.value;
+    } catch (error) {
+      logger.debug?.('探测 Antigravity 进程失败：', error?.message || error);
+      return procCache.value || { running: false, hasCdpSwitch: false };
+    } finally {
+      procCache.pending = null;
+    }
+  })();
+  return procCache.pending;
+}
+
 /**
  * 桥接状态：Workbench 是懒连接的，光看 connected 会一直显示"未连接"。
  * 这里做一次轻量探测（只读端口文件 + /json/list，不建 WS），让面板状态是真实的。
  */
 async function workbenchStatus() {
   if (workbench.connected) {
-    return { connected: true, port: workbench.port, title: workbench.target?.title || '' };
+    return {
+      connected: true,
+      port: workbench.port,
+      title: workbench.target?.title || '',
+      cdpState: 'ready',
+      antigravityRunning: true,
+      hasCdpSwitch: true,
+      needsRelaunchWithCdp: false,
+    };
   }
   const found = await discoverWorkbench({ waitMs: 800 });
-  if (!found.ok) {
-    const reason =
-      found.reason === 'no-port-file'
-        ? '没找到 DevToolsActivePort（Antigravity 未启动或调试端口未开）'
-        : found.reason === 'browser-down'
-          ? `CDP 端口 ${found.port} 无响应（Antigravity 没在运行，端口文件是上次留下的）`
-          : '端口在，但工作台页面还没就绪';
-    return { connected: false, port: found.port || 0, title: '', reason };
+  if (found.ok) {
+    return {
+      connected: false,
+      port: found.port,
+      title: found.target.title || '',
+      ready: true,
+      reason: '可连接（首次发送时自动建立）',
+      cdpState: 'ready',
+      antigravityRunning: true,
+      hasCdpSwitch: true,
+      needsRelaunchWithCdp: false,
+    };
   }
-  return { connected: false, port: found.port, title: found.target.title || '', ready: true, reason: '可连接（首次发送时自动建立）' };
+
+  const proc = await inspectAntigravityProcessCached();
+  const antigravityRunning = Boolean(proc?.running);
+  const hasCdpSwitch = Boolean(proc?.hasCdpSwitch);
+
+  if (found.reason === 'no-workbench-page') {
+    return {
+      connected: false,
+      port: found.port || 0,
+      title: '',
+      reason: '端口在，但工作台页面还没就绪',
+      cdpState: 'no-page',
+      antigravityRunning,
+      hasCdpSwitch,
+      needsRelaunchWithCdp: !hasCdpSwitch,
+    };
+  }
+  if (antigravityRunning && !hasCdpSwitch) {
+    return {
+      connected: false,
+      port: found.port || 0,
+      title: '',
+      reason: 'Antigravity 正在运行，但未开启调试端口（v2.33+ 默认关闭 CDP）',
+      cdpState: 'cdp-disabled-by-host',
+      antigravityRunning: true,
+      hasCdpSwitch: false,
+      needsRelaunchWithCdp: true,
+    };
+  }
+  if (found.reason === 'browser-down') {
+    return {
+      connected: false,
+      port: found.port || 0,
+      title: '',
+      reason: antigravityRunning
+        ? `CDP 端口 ${found.port} 暂无响应（Antigravity 正在运行，端口文件可能过期）`
+        : `CDP 端口 ${found.port} 无响应（Antigravity 没在运行，端口文件是上次留下的）`,
+      cdpState: 'stale-port',
+      antigravityRunning,
+      hasCdpSwitch,
+      needsRelaunchWithCdp: antigravityRunning,
+    };
+  }
+  return {
+    connected: false,
+    port: found.port || 0,
+    title: '',
+    reason: antigravityRunning
+      ? 'Antigravity 正在运行，尚未生成 DevToolsActivePort'
+      : '没找到 DevToolsActivePort（Antigravity 未启动或调试端口未开）',
+    cdpState: 'not-running',
+    antigravityRunning,
+    hasCdpSwitch,
+    needsRelaunchWithCdp: false,
+  };
 }
 
 async function qrDataUrl(text) {
@@ -621,9 +713,28 @@ async function pollWeixinScan(sessionId, client, qrcode, botId, alias = '') {
 
 // ---------------------------------------------------------------- HTTP
 
+const ALLOWED_ORIGIN_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?|plugin:\/\/[a-z0-9._-]+)$/i;
+const FRAME_ANCESTORS_CSP =
+  "frame-ancestors 'self' https://127.0.0.1:* http://127.0.0.1:* https://localhost:* http://localhost:* plugin://*";
+
+function corsHeaders(req) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin || !ALLOWED_ORIGIN_RE.test(origin)) return {};
+  return {
+    'access-control-allow-origin': origin,
+    vary: 'Origin',
+    'access-control-allow-methods': 'GET, HEAD, POST, DELETE, OPTIONS',
+    'access-control-allow-headers': 'Content-Type, Authorization, X-Requested-With',
+    'access-control-allow-private-network': 'true',
+  };
+}
+
 function json(res, status, payload) {
   const body = JSON.stringify(payload);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.writeHead(status, {
+    ...corsHeaders(res.req),
+    'content-type': 'application/json; charset=utf-8',
+  });
   res.end(body);
 }
 
@@ -645,8 +756,10 @@ function serveStatic(res, file) {
     const data = fs.readFileSync(full);
     const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
     res.writeHead(200, {
+      ...corsHeaders(res.req),
       'content-type': `${type}; charset=utf-8`,
       'cache-control': 'no-cache, no-store, must-revalidate',
+      'content-security-policy': FRAME_ANCESTORS_CSP,
     });
     res.end(data);
   } catch {
@@ -662,6 +775,7 @@ function serveAsset(res, file) {
     const data = fs.readFileSync(full);
     const type = file.endsWith('.png') ? 'image/png' : file.endsWith('.svg') ? 'image/svg+xml' : 'image/jpeg';
     res.writeHead(200, {
+      ...corsHeaders(res.req),
       'content-type': type,
       'cache-control': 'public, max-age=3600',
     });
@@ -721,10 +835,17 @@ async function syncModels({ force = false, broadcastChange = true } = {}) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
   const pathname = url.pathname;
 
   try {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        ...corsHeaders(req),
+        'content-length': '0',
+      });
+      return res.end();
+    }
     if (pathname === '/ui/panel.html' || pathname === '/ui/panel.css' || pathname === '/ui/panel.js') {
       return serveStatic(res, pathname.split('/').pop());
     }
@@ -1192,8 +1313,31 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/workbench/repair-shortcuts' && req.method === 'POST') {
+      try {
+        const result = await ensureShortcutsCdp();
+        procCache.at = 0;
+        procCache.value = null;
+        return json(res, 200, result && typeof result === 'object' ? result : { ok: true, result });
+      } catch (error) {
+        return json(res, 500, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (pathname === '/api/workbench/relaunch' && req.method === 'POST') {
+      try {
+        const result = await relaunchAntigravityWithCdp();
+        procCache.at = 0;
+        procCache.value = null;
+        return json(res, 200, result && typeof result === 'object' ? result : { ok: true, result });
+      } catch (error) {
+        return json(res, 500, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
     if (pathname === '/api/events') {
       res.writeHead(200, {
+        ...corsHeaders(req),
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
@@ -1269,6 +1413,9 @@ server.listen(PORT, HOST, async () => {
   // 设置面板注入不依赖任何渠道状态：先启动，否则一个挂住的渠道就会让面板永久白屏
   injector.start();
   logger.info('设置面板注入已启动（每 6s 检查一次）');
+  if (process.env.AG_SKIP_SHORTCUT_REPAIR !== '1') {
+    ensureShortcutsCdp().catch(() => {});
+  }
   checkForUpdate().catch(() => {});
   setInterval(() => checkForUpdate().catch(() => {}), 6 * 3600_000).unref();
   bootstrap().catch((error) => logger.error('后台启动未完成：', error?.message || error));

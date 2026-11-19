@@ -49,7 +49,7 @@ const TOOLS = [
   },
   {
     name: "browser_status",
-    description: "查看浏览器控制引擎状态：当前模式（isolated/extension）、标签页数量与当前会话活动标签。",
+    description: "查看浏览器控制引擎状态：当前模式（isolated/extension）、模式来源 modeSource（default=默认无头 isolated / explicit-argument=调用方显式指定 / session=沿用本会话先前设定 / tool-forced=该工具固定轨道）、defaultMode、headless、标签页数量与当前会话活动标签。排查「误入扩展通道」或「多出一个可见窗口」时先看 modeSource 与 headless。",
     inputSchema: { type: "object", properties: { browser: BROWSER_PROP, mode: MODE_PROP, sessionId: SESSION_PROP }, additionalProperties: false },
   },
   {

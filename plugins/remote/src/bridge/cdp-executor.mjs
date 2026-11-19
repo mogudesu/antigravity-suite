@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { discoverWorkbench } from './port-discovery.mjs';
-import { isAntigravityRunning, launchAntigravity } from './launcher.mjs';
+import { inspectAntigravityProcess, isAntigravityRunning, launchAntigravity } from './launcher.mjs';
 
 export class Mutex {
   constructor() {
@@ -45,17 +45,24 @@ export class CdpDisconnected extends CdpError {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function discoveryFailureMessage(found, launch = null) {
+function discoveryFailureMessage(found, launch = null, proc = null) {
   const launched = Boolean(launch?.ok);
+  const runningWithoutCdp = Boolean(proc?.running && !proc?.hasCdpSwitch);
   if (found.reason === 'no-port-file') {
     if (launch?.reason === 'exe-not-found') {
       return '没找到 Antigravity.exe，也没读到 DevToolsActivePort：请确认 Antigravity 已安装，或手动启动后再试';
+    }
+    if (runningWithoutCdp) {
+      return '没找到 DevToolsActivePort：检测到 Antigravity 正在运行但未开启调试端口（v2.33+ 默认关闭 CDP，需要携带 --remote-debugging-port=0 重启）';
     }
     return launched
       ? '没找到 DevToolsActivePort：Antigravity 正在启动，请等窗口出现后再发一次'
       : '没找到 DevToolsActivePort：Antigravity 没在运行（发消息会自动拉起；也可以手动启动后再试）';
   }
   if (found.reason === 'browser-down') {
+    if (runningWithoutCdp) {
+      return `Antigravity 的调试端口 ${found.port} 没有响应（旧文件）：检测到 Antigravity 正在运行但未开启调试端口（v2.33+ 默认关闭 CDP，需以 --remote-debugging-port=0 重启）`;
+    }
     return launched
       ? `Antigravity 的调试端口 ${found.port} 还没起来：已自动打开客户端，请等窗口加载完再发一次`
       : `Antigravity 的调试端口 ${found.port} 没有响应（DevToolsActivePort 多半是上次留下的旧文件）：请启动 Antigravity 后再试`;
@@ -524,11 +531,12 @@ return { ok: true, count: buttons.length, clicked: norm(target.innerText) };
 // ---------------------------------------------------------------- Workbench
 
 export class Workbench {
-  constructor({ mutex = new Mutex(), logger = console, portFile, autoLaunch = process.env.AG_AUTO_LAUNCH !== '0' } = {}) {
+  constructor({ mutex = new Mutex(), logger = console, portFile, autoLaunch = process.env.AG_AUTO_LAUNCH !== '0', inspectProcess = inspectAntigravityProcess } = {}) {
     this.mutex = mutex;
     this.logger = logger;
     this.portFile = portFile;
     this.autoLaunch = autoLaunch;
+    this.inspectProcess = inspectProcess;
     this.client = null;
     this.target = null;
     this.port = 0;
@@ -541,12 +549,23 @@ export class Workbench {
     return Boolean(this.client?.connected);
   }
 
+  async _inspectProcessSafe() {
+    try {
+      return typeof this.inspectProcess === 'function' ? await this.inspectProcess() : null;
+    } catch {
+      return null;
+    }
+  }
+
   async ensure({ waitMs = 0 } = {}) {
     if (this.connected) return this.client;
     if (this._ensuring) return this._ensuring;
     this._ensuring = (async () => {
       const found = await discoverWorkbench({ portFile: this.portFile, waitMs });
-      if (!found.ok) throw new CdpError(discoveryFailureMessage(found, this._launchResult));
+      if (!found.ok) {
+        const proc = await this._inspectProcessSafe();
+        throw new CdpError(discoveryFailureMessage(found, this._launchResult, proc));
+      }
       return this._attach(found);
     })();
     try {
@@ -564,13 +583,20 @@ export class Workbench {
     if (this.connected) return this.client;
     const deadline = Date.now() + Math.max(0, waitMs);
     let found = await discoverWorkbench({ portFile: this.portFile, waitMs: Math.min(1200, waitMs) });
+    let procInfo = null;
     if (!found.ok && (found.reason === 'browser-down' || found.reason === 'no-port-file')) {
       this._launchResult = await this._ensureLaunched();
-      found = await discoverWorkbench({ portFile: this.portFile, waitMs: Math.max(0, deadline - Date.now()) });
+      procInfo = this._launchResult?.proc || null;
+      if (!(this._launchResult?.reason === 'already-running' && this._launchResult?.hasCdpSwitch === false)) {
+        found = await discoverWorkbench({ portFile: this.portFile, waitMs: Math.max(0, deadline - Date.now()) });
+      }
     } else if (!found.ok) {
       found = await discoverWorkbench({ portFile: this.portFile, waitMs: Math.max(0, deadline - Date.now()) });
     }
-    if (!found.ok) throw new CdpError(discoveryFailureMessage(found, this._launchResult));
+    if (!found.ok) {
+      if (!procInfo) procInfo = await this._inspectProcessSafe();
+      throw new CdpError(discoveryFailureMessage(found, this._launchResult, procInfo));
+    }
     return this._attach(found);
   }
 
@@ -579,8 +605,9 @@ export class Workbench {
     if (!this.autoLaunch) return { ok: false, reason: 'disabled' };
     if (Date.now() - this._launchAt < 120_000) return this._launchResult || { ok: false, reason: 'cooldown' };
     this._launchAt = Date.now();
-    if (await isAntigravityRunning()) {
-      this._launchResult = { ok: false, reason: 'already-running' };
+    const proc = await this._inspectProcessSafe();
+    if (proc ? proc.running : await isAntigravityRunning()) {
+      this._launchResult = { ok: false, reason: 'already-running', hasCdpSwitch: Boolean(proc?.hasCdpSwitch), proc };
       return this._launchResult;
     }
     this._launchResult = launchAntigravity();

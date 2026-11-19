@@ -13,6 +13,13 @@ Thumbs.db
 .sidecar-lock.json
 .sidecar-token
 
+# Runtime state, backups and nested dist artifacts
+.backup-*/
+runtime.json
+update-state.json
+custom-wallpaper.*
+plugins/*/dist/
+
 # Snapshots and runtime backups
 snapshots/
 memory-vault/

@@ -65,7 +65,8 @@ class Mcp:
         self.proc = subprocess.Popen(
             ["node", "mcp-server/server.js"],
             cwd=str(ROOT),
-            env=dict(os.environ, AG_BRIDGE_PORT=str(port)),
+            # 本套件验证的是扩展轨：显式把默认模式设为 extension（普通任务默认是 isolated 无头）
+            env=dict(os.environ, AG_BRIDGE_PORT=str(port), ANTIGRAVITY_BROWSER_MODE="extension"),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
@@ -274,9 +275,9 @@ def main():
                           popup_text.get("actionTitle") == "谷谷嘎嘎正在控制你的浏览器 · antigravity浏览器控制" and
                           popup_text.get("shortName") == "谷谷嘎嘎",
                           json.dumps(popup_text, ensure_ascii=False))
-                    check("扩展描述提到专属分组与常驻鼠标",
+                    check("扩展描述提到专属分组与受控指针",
                           "标签组" in (popup_text.get("desc") or "") and
-                          "常驻" in (popup_text.get("desc") or "") and
+                          "受控指针" in (popup_text.get("desc") or "") and
                           "谷谷嘎嘎" in (popup_text.get("desc") or ""),
                           json.dumps(popup_text, ensure_ascii=False))
                     check("弹窗标题使用新名称",
@@ -375,10 +376,10 @@ def main():
             check("控制开始时已附加 CDP（原生提示条出现的前提）",
                   lease_id in attached_tabs(), json.dumps(sorted(attached_tabs())))
             cursor = after.get("leaseCursor") or {}
-            check("代理页出现常驻可见鼠标",
-                  cursor.get("visible") is True and cursor.get("persistent") is True,
+            check("打开页面后不再画居中占位指针（等真实动作才出现）",
+                  cursor.get("visible") in (False, None),
                   json.dumps(cursor, ensure_ascii=False))
-            check("可见鼠标不拦截点击", cursor.get("pointerEvents") == "none",
+            check("受控指针层不拦截点击", cursor.get("pointerEvents") in (None, "none"),
                   json.dumps(cursor, ensure_ascii=False))
             check("代理页没有额外顶栏",
                   eval_value(lease_id, f"document.getElementById('{HOST_ID}') === null") is True)
@@ -389,14 +390,14 @@ def main():
             check("代理页脚本没有 __AGBB_BANNER 全局（隔离世界）",
                   eval_value(lease_id, "typeof __AGBB_BANNER") == "undefined")
 
-            section("控制会话期间鼠标常驻且用户页不受影响")
+            section("控制会话期间不动用户页，指针只在动作时出现")
             time.sleep(5.5)
             still = status_now()
             still_cursor = still.get("leaseCursor") or {}
             check("5 秒后仍处于 CDP 控制状态", lease_id in attached_tabs(),
                   json.dumps(sorted(attached_tabs())))
-            check("5 秒后鼠标仍常驻可见",
-                  still_cursor.get("visible") is True and still_cursor.get("persistent") is True,
+            check("5 秒后指针已淡出（不再常驻）",
+                  still_cursor.get("visible") in (False, None) and still_cursor.get("persistent") is not True,
                   json.dumps(still_cursor, ensure_ascii=False))
             check("5 秒后用户原标签页仍在且未被改写",
                   any(t.get("id") == user_tab.get("id") and t.get("url") == user_url for t in tabs_list()))
@@ -467,9 +468,16 @@ def main():
                   controlled_id in attached_tabs(), json.dumps(sorted(attached_tabs())))
             check("回到普通页面后仍没有额外顶栏",
                   eval_value(controlled_id, f"document.getElementById('{HOST_ID}') === null") is True)
-            check("回到普通页面后鼠标常驻",
-                  (status_now().get("leaseCursor") or {}).get("persistent") is True)
-            check("页面截图包含常驻鼠标", save_screenshot(controlled_id, EVIDENCE))
+            check("回到普通页面后不再画居中占位指针",
+                  (status_now().get("leaseCursor") or {}).get("visible") in (False, None),
+                  json.dumps(status_now().get("leaseCursor"), ensure_ascii=False))
+            res, clicked = call_tool(mcp, "browser_click", {"selector": "#username"})
+            check("点击后指针出现在目标点附近", clicked.get("ok") is True)
+            cur = status_now().get("leaseCursor") or {}
+            check("指针存在且不常驻（persistent=False）",
+                  cur.get("visible") is True and cur.get("persistent") is False,
+                  json.dumps(cur, ensure_ascii=False))
+            check("动作反馈窗口内的页面截图保存成功", save_screenshot(controlled_id, EVIDENCE))
             if EVIDENCE.is_file():
                 print("  证据截图：%s (%d bytes)" % (EVIDENCE, EVIDENCE.stat().st_size))
 

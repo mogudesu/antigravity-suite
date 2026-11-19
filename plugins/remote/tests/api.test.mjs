@@ -37,7 +37,7 @@ async function api(path, options = {}) {
 test('守护进程 API：健康检查 / 机器人 CRUD / 脱敏 / 校验', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agb-api-'));
   const child = spawn(NODE, [path.join(ROOT, 'src', 'index.mjs')], {
-    env: { ...process.env, AG_REMOTE_PORT: String(PORT), AG_REMOTE_HOME: home },
+    env: { ...process.env, AG_REMOTE_PORT: String(PORT), AG_REMOTE_HOME: home, AG_SKIP_SHORTCUT_REPAIR: '1' },
     stdio: 'ignore',
     cwd: ROOT,
   });

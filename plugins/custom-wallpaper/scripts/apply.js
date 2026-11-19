@@ -6465,7 +6465,7 @@ function generateThemeCss(dataUri, cfg) {
 function applyWallpaper(options = {}) {
   const port = getDevToolsPort();
   if (!port) {
-    console.error('[Wallpaper] DevToolsActivePort not found. Is Antigravity running?');
+    console.error('[Wallpaper] DevToolsActivePort not found. Antigravity v2.33+ may have started without --remote-debugging-port=0; please repair shortcuts or relaunch with CDP from the Starlight Console.');
     return;
   }
 
@@ -7412,7 +7412,7 @@ window.__agApplyConfig = function (patch) {
       });
     });
   }).on('error', (err) => {
-    console.error('[Wallpaper] DevTools connection failed:', err.message);
+    console.error('[Wallpaper] DevTools connection failed:', err.message, '(Antigravity v2.33+ may have started without --remote-debugging-port=0; please repair shortcuts or relaunch with CDP from the Starlight Console.)');
   });
 }
 

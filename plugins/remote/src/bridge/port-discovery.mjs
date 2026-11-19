@@ -45,12 +45,16 @@ export async function probeBrowser(port, { timeoutMs = 1500 } = {}) {
 }
 
 function pickWorkbench(pages) {
-  const local = pages.find((item) => /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(item.url || ''));
+  const local = pages.find(
+    (item) =>
+      /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(item.url || '') &&
+      !/sidecar|devtools|chrome-extension:|plugin:/i.test(item.url || ''),
+  );
   if (local) return local;
   const titled = pages.find((item) => /Antigravity/i.test(item.title || ''));
   if (titled) return titled;
   // 启动早期可能出现 data:/file:/about: 这类占位页，连上去也操作不了工作台
-  return pages.find((item) => !/^(data|file|about|chrome-extension|devtools):/i.test(item.url || '')) || null;
+  return pages.find((item) => !/^(data|file|about|chrome-extension|devtools|plugin):/i.test(item.url || '')) || null;
 }
 
 /**
@@ -61,7 +65,11 @@ export async function findWorkbenchTargetDetailed(port) {
   const list = await fetchJson(`http://127.0.0.1:${port}/json/list`);
   if (!Array.isArray(list)) return { ok: false, reason: 'browser-down' };
   const pages = list.filter(
-    (item) => item.type === 'page' && item.webSocketDebuggerUrl && !String(item.url || '').startsWith('devtools://'),
+    (item) =>
+      item.type === 'page' &&
+      item.webSocketDebuggerUrl &&
+      !/^(devtools|chrome-extension|plugin):/i.test(String(item.url || '')) &&
+      !/sidecar/i.test(String(item.url || '')),
   );
   const target = pickWorkbench(pages);
   if (!target) return { ok: false, reason: 'no-workbench-page' };

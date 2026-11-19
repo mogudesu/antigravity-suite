@@ -92,7 +92,7 @@ function copyFilter(sourceRoot, includeNodeModules) {
     const rel = path.relative(sourceRoot, source);
     if (!rel) return true;
     const parts = rel.split(path.sep);
-    if (parts.some((part) => excludedDirs.has(part))) return false;
+    if (parts.some((part) => excludedDirs.has(part) || part.startsWith(".backup-"))) return false;
     if (!includeNodeModules && parts.includes("node_modules")) return false;
     if (excludedFiles.test(rel)) return false;
     return true;

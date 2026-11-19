@@ -90,6 +90,110 @@
       flex: 0 0 7px;
     }
 
+    .status-dot.is-warn {
+      background: #f6d893;
+      box-shadow: 0 0 8px rgba(246, 216, 147, 0.6);
+    }
+
+    .status-dot.is-error {
+      background: var(--danger);
+      box-shadow: 0 0 8px rgba(252, 165, 165, 0.6);
+    }
+
+    .cdp-banner {
+      margin-bottom: 11px;
+      padding: 10px 11px;
+      border: 1px solid rgba(246, 216, 147, 0.30);
+      border-radius: var(--radius);
+      background: rgba(246, 216, 147, 0.07);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+
+    .cdp-banner[hidden],
+    .cdp-confirm[hidden],
+    .cdp-banner-note[hidden] {
+      display: none !important;
+    }
+
+    .cdp-banner-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+
+    .cdp-banner-title {
+      color: #f6d893;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .cdp-banner-msg {
+      color: #ddd4eb;
+      font-size: 10px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .cdp-banner-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .cdp-banner-actions .action {
+      flex: 1 1 auto;
+      min-width: 110px;
+      height: 29px;
+      padding: 0 9px;
+      font-size: 10.5px;
+    }
+
+    .cdp-confirm {
+      margin-top: 8px;
+      padding: 8px 9px;
+      border: 1px solid rgba(252, 165, 165, 0.28);
+      border-radius: 8px;
+      background: rgba(10, 8, 22, 0.48);
+    }
+
+    .cdp-confirm-text {
+      color: #fecaca;
+      font-size: 10px;
+      line-height: 1.5;
+      margin-bottom: 7px;
+    }
+
+    .cdp-confirm-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    .cdp-confirm-actions .action {
+      height: 27px;
+      font-size: 10px;
+    }
+
+    .cdp-banner-note {
+      margin-top: 7px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      color: #b8afcb;
+      font-size: 9.5px;
+      line-height: 1.45;
+    }
+
+    .cdp-banner-note.is-ok {
+      color: #86efac;
+    }
+
+    .cdp-banner-note.is-error {
+      color: var(--danger);
+    }
+
     .preview {
       position: relative;
       height: 152px;
@@ -534,6 +638,12 @@
       color: #a99fbe;
     }
 
+    .action.danger {
+      border-color: rgba(252, 165, 165, 0.36);
+      background: rgba(252, 165, 165, 0.14);
+      color: #fecaca;
+    }
+
     .action:disabled {
       opacity: 0.55;
       cursor: default;
@@ -760,6 +870,26 @@
     </div>
     <span class="status-dot" id="statusDot" title="本地服务已连接"></span>
   </header>
+
+  <section id="cdpBanner" class="cdp-banner" hidden>
+    <div class="cdp-banner-head">
+      <span class="cdp-banner-title">⚠ CDP 调试端口未开启</span>
+      <button type="button" class="ghost-btn" id="btnCdpRefresh">刷新</button>
+    </div>
+    <div class="cdp-banner-msg" id="cdpBannerMsg">Antigravity v2.33+ 需带 --remote-debugging-port=0 启动才能注入星夜主题、汉化、遥测与记忆管理。</div>
+    <div class="cdp-banner-actions">
+      <button type="button" class="action primary" id="btnCdpRelaunch" aria-expanded="false">修复并重启 Antigravity</button>
+      <button type="button" class="action secondary" id="btnCdpRepair">仅修复快捷方式</button>
+    </div>
+    <div class="cdp-confirm" id="cdpConfirm" hidden>
+      <div class="cdp-confirm-text">此操作将关闭当前所有 Antigravity 窗口并中断进行中的对话，随后以调试模式重新启动，是否继续？</div>
+      <div class="cdp-confirm-actions">
+        <button type="button" class="action danger" id="btnCdpRelaunchConfirm">确认关闭并重启</button>
+        <button type="button" class="action secondary" id="btnCdpRelaunchCancel">取消</button>
+      </div>
+    </div>
+    <div class="cdp-banner-note" id="cdpBannerNote" hidden></div>
+  </section>
 
   <nav class="tabs" role="tablist" aria-label="控制台页签">
     <button type="button" class="tab is-active" data-tab="visual" role="tab" aria-selected="true">视觉</button>
@@ -1203,7 +1333,10 @@
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.ok === false) {
-        throw new Error(data.error || ('HTTP ' + response.status));
+        const errDetail = Array.isArray(data.errors) && data.errors.length ? data.errors.join('; ') : '';
+        const err = new Error(data.error || data.message || errDetail || ('HTTP ' + response.status));
+        err.data = data;
+        throw err;
       }
       return data;
     }
@@ -1218,8 +1351,10 @@
         try {
           await post('/api/live', liveState());
         } catch (error) {
-          $('statusDot').style.background = '#fca5a5';
-          $('statusDot').style.boxShadow = '0 0 8px rgba(252, 165, 165, 0.6)';
+          const dot = $('statusDot');
+          dot.style.background = '';
+          dot.style.boxShadow = '';
+          dot.classList.add('is-error');
         }
       }, 55);
     }
@@ -1229,8 +1364,10 @@
       saveTimer = window.setTimeout(async () => {
         try {
           await post('/api/config', Object.assign(liveState(), { autoPalette: state.autoPalette }));
-          $('statusDot').style.background = '#6ee7b7';
-          $('statusDot').style.boxShadow = '0 0 8px rgba(110, 231, 183, 0.6)';
+          const dot = $('statusDot');
+          dot.style.background = '';
+          dot.style.boxShadow = '';
+          dot.classList.remove('is-error');
         } catch (error) {
           setStatus('保存失败：' + error.message, 'error');
         }
@@ -1575,10 +1712,17 @@
       button.disabled = true;
       setStatus('正在重新注入主题…');
       try {
-        await post('/api/apply', {});
-        setStatus('主题已应用到 Antigravity', 'ok');
+        const res = await post('/api/apply', {});
+        if (res && res.cdpAvailable === false) {
+          await loadCdpStatus();
+          setStatus(res.message || '配置已保存，但未开启 CDP 调试端口，请先修复并重启 Antigravity', 'error');
+        } else {
+          setStatus((res && res.message) || '主题已应用到 Antigravity', 'ok');
+          loadCdpStatus();
+        }
       } catch (error) {
         setStatus('应用失败：' + error.message, 'error');
+        loadCdpStatus();
       } finally {
         button.disabled = false;
       }
@@ -1671,7 +1815,12 @@
         headers: authHeaders()
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+      if (!response.ok) {
+        const errDetail = Array.isArray(data.errors) && data.errors.length ? data.errors.join('; ') : '';
+        const err = new Error(data.error || data.message || errDetail || ('HTTP ' + response.status));
+        err.data = data;
+        throw err;
+      }
       return data;
     }
 
@@ -1914,8 +2063,228 @@
     $('btnMemoryBackup').addEventListener('click', backupMemory);
     $('btnControlRefresh').addEventListener('click', loadControl);
 
+    let cdpActionBusy = false;
+    let cdpRelaunchPendingNote = false;
+
+    function setCdpBannerNote(message, kind) {
+      const note = $('cdpBannerNote');
+      if (!note) return;
+      if (!message) {
+        note.hidden = true;
+        note.textContent = '';
+        note.classList.remove('is-ok', 'is-error');
+        return;
+      }
+      note.textContent = message;
+      note.classList.toggle('is-ok', kind === 'ok');
+      note.classList.toggle('is-error', kind === 'error');
+      note.hidden = false;
+    }
+
+    function setCdpButtonsDisabled(disabled) {
+      ['btnCdpRelaunch', 'btnCdpRepair', 'btnCdpRefresh', 'btnCdpRelaunchConfirm', 'btnCdpRelaunchCancel'].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = Boolean(disabled);
+      });
+    }
+
+    function formatCdpActionError(error) {
+      const d = error && error.data;
+      if (d && typeof d === 'object') {
+        if (typeof d.message === 'string' && d.message.trim()) return d.message.trim();
+        if (typeof d.error === 'string' && d.error.trim()) return d.error.trim();
+        if (Array.isArray(d.errors) && d.errors.length) return d.errors.join('; ');
+      }
+      return error?.message || String(error);
+    }
+
+    function formatCdpBannerMessage(data) {
+      const defaultMsg = 'Antigravity v2.33+ 需带 --remote-debugging-port=0 启动才能注入星夜主题、汉化、遥测与记忆管理。';
+      const rawReason = typeof data?.message === 'string' && data.message.trim()
+        ? data.message.trim()
+        : (typeof data?.reason === 'string' && data.reason.trim() ? data.reason.trim() : '');
+      const base = (rawReason && !/^[a-z0-9_-]+$/i.test(rawReason)) ? rawReason : defaultMsg;
+      let suffix = '';
+      if (typeof data?.shortcutStatus === 'string' && data.shortcutStatus.trim()) {
+        suffix = ' 快捷方式状态：' + data.shortcutStatus.trim();
+      } else if (data?.shortcuts && typeof data.shortcuts === 'object') {
+        const sc = data.shortcuts;
+        if (typeof sc.summary === 'string' && sc.summary.trim()) {
+          suffix = ' ' + sc.summary.trim();
+        } else if (Array.isArray(sc)) {
+          const managed = sc.filter((item) => item && item.managed !== false);
+          const need = managed.filter((item) => (
+            item.managed === true
+              ? !item.hasCdpFlag
+              : (item.needsRepair || item.patched === false || item.ok === false)
+          )).length;
+          const allManagedReady = managed.length > 0
+            && data?.shortcutsNeedRepair !== true
+            && need === 0
+            && managed.every((item) => item.hasCdpFlag === true);
+          if (need > 0 || data?.shortcutsNeedRepair === true) {
+            suffix = '（检测到 ' + (need || '部分') + ' 个快捷方式缺少调试参数）';
+          } else if (allManagedReady) {
+            suffix = '（快捷方式已含调试参数，重启 Antigravity 后即可生效）';
+          }
+        } else {
+          const need = Number(sc.needsRepair ?? sc.unpatched ?? sc.missing ?? NaN);
+          const total = Number(sc.total ?? sc.found ?? NaN);
+          if ((Number.isFinite(need) && need > 0) || data?.shortcutsNeedRepair === true) {
+            suffix = '（检测到 ' + (Number.isFinite(need) && need > 0 ? need : '部分') + ' 个快捷方式缺少调试参数）';
+          } else if (sc.patched === false) {
+            suffix = '（快捷方式尚未添加调试参数，请先修复）';
+          } else if (sc.patched === true || (Number.isFinite(total) && total > 0 && need === 0)) {
+            suffix = '（快捷方式已含调试参数，重启 Antigravity 后即可生效）';
+          }
+        }
+      } else if (data?.shortcutsNeedRepair === true) {
+        suffix = '（检测到部分快捷方式缺少调试参数）';
+      } else if (data?.shortcutsPatched === false) {
+        suffix = '（快捷方式尚未添加调试参数，请先修复）';
+      } else if (data?.shortcutsPatched === true) {
+        suffix = '（快捷方式已含调试参数，重启 Antigravity 后即可生效）';
+      }
+      return base + suffix;
+    }
+
+    async function loadCdpStatus({ manual = false } = {}) {
+      const btnRefresh = $('btnCdpRefresh');
+      if (manual && btnRefresh) btnRefresh.disabled = true;
+      try {
+        const data = await getJSON('/api/cdp/status');
+        const dot = $('statusDot');
+        dot.style.background = '';
+        dot.style.boxShadow = '';
+        const banner = $('cdpBanner');
+        if (data && data.ok) {
+          dot.classList.remove('is-warn', 'is-error');
+          dot.title = '本地服务与 CDP 均已连接' + (data.port ? ' (:' + data.port + ')' : '');
+          banner.hidden = true;
+          $('cdpConfirm').hidden = true;
+          $('btnCdpRelaunch').setAttribute('aria-expanded', 'false');
+          cdpRelaunchPendingNote = false;
+          setCdpBannerNote('');
+          if (manual) setStatus('CDP 调试端口已连接', 'ok');
+        } else {
+          dot.classList.add('is-warn');
+          dot.classList.remove('is-error');
+          dot.title = '本地服务已连接，但 CDP 调试端口未开启';
+          $('cdpBannerMsg').textContent = formatCdpBannerMessage(data || {});
+          banner.hidden = false;
+          if (manual && !cdpRelaunchPendingNote) {
+            setCdpBannerNote('仍未检测到 CDP 调试端口；若刚修复快捷方式，请确认已重启 Antigravity。', '');
+          }
+        }
+      } catch (error) {
+        const dot = $('statusDot');
+        dot.style.background = '';
+        dot.style.boxShadow = '';
+        dot.classList.add('is-error');
+        dot.title = '检测 CDP 状态失败：' + (error?.message || error);
+        if (manual) {
+          const msg = '刷新 CDP 状态失败：' + (error?.message || error);
+          setCdpBannerNote(msg, 'error');
+          setStatus(msg, 'error');
+        }
+      } finally {
+        if (manual && btnRefresh && !cdpActionBusy) btnRefresh.disabled = false;
+      }
+    }
+
+    $('btnCdpRefresh').addEventListener('click', () => {
+      if (cdpActionBusy) return;
+      loadCdpStatus({ manual: true });
+    });
+
+    $('btnCdpRepair').addEventListener('click', async () => {
+      if (cdpActionBusy) return;
+      cdpActionBusy = true;
+      setCdpButtonsDisabled(true);
+      setCdpBannerNote('正在检查并修复 Antigravity 快捷方式…', '');
+      setStatus('正在修复 Antigravity 快捷方式…');
+      try {
+        const res = await post('/api/cdp/repair-shortcuts', {});
+        if (res?.ok === false || (Array.isArray(res?.errors) && res.errors.length)) {
+          const errMsg = res.message || res.error || res.errors.join('; ');
+          setCdpBannerNote(errMsg, 'error');
+          setStatus(errMsg, 'error');
+          await loadCdpStatus();
+          return;
+        }
+        const count = Number(
+          res.repairedCount ?? res.repaired ?? res.updated ?? res.patched ?? res.fixed ?? res.count ??
+          (Array.isArray(res.items) ? res.items.length : (Array.isArray(res.results) ? res.results.length : NaN))
+        );
+        const msg = res.message || (Number.isFinite(count)
+          ? ('已修复 ' + count + ' 个快捷方式（重启 Antigravity 后生效）')
+          : '快捷方式修复完成（重启 Antigravity 后生效）');
+        setCdpBannerNote(msg, 'ok');
+        setStatus(msg, 'ok');
+        await loadCdpStatus();
+      } catch (error) {
+        const msg = '修复快捷方式失败：' + formatCdpActionError(error);
+        setCdpBannerNote(msg, 'error');
+        setStatus(msg, 'error');
+      } finally {
+        cdpActionBusy = false;
+        setCdpButtonsDisabled(false);
+      }
+    });
+
+    $('btnCdpRelaunch').addEventListener('click', () => {
+      if (cdpActionBusy) return;
+      const confirmBox = $('cdpConfirm');
+      const nextHidden = !confirmBox.hidden;
+      confirmBox.hidden = nextHidden;
+      $('btnCdpRelaunch').setAttribute('aria-expanded', String(!nextHidden));
+    });
+
+    $('btnCdpRelaunchCancel').addEventListener('click', () => {
+      if (cdpActionBusy) return;
+      $('cdpConfirm').hidden = true;
+      $('btnCdpRelaunch').setAttribute('aria-expanded', 'false');
+    });
+
+    $('btnCdpRelaunchConfirm').addEventListener('click', async () => {
+      if (cdpActionBusy) return;
+      cdpActionBusy = true;
+      const confirmBtn = $('btnCdpRelaunchConfirm');
+      const prevText = confirmBtn.textContent;
+      confirmBtn.textContent = '正在修复并重启…';
+      setCdpButtonsDisabled(true);
+      setCdpBannerNote('正在修复快捷方式并准备重启 Antigravity…', '');
+      setStatus('正在修复快捷方式并触发以调试模式重启…');
+      try {
+        const res = await post('/api/cdp/relaunch', {});
+        if (res?.ok === false || (Array.isArray(res?.errors) && res.errors.length)) {
+          const errMsg = res.message || res.error || res.errors.join('; ');
+          setCdpBannerNote(errMsg, 'error');
+          setStatus(errMsg, 'error');
+          return;
+        }
+        $('cdpConfirm').hidden = true;
+        $('btnCdpRelaunch').setAttribute('aria-expanded', 'false');
+        cdpRelaunchPendingNote = true;
+        const msg = (res && res.message) || '已修复快捷方式并触发以调试模式重启，请等待 Antigravity 重新打开';
+        setCdpBannerNote(msg, 'ok');
+        setStatus(msg, 'ok');
+        window.setTimeout(() => { loadCdpStatus(); }, 4500);
+        window.setTimeout(() => { loadCdpStatus(); }, 9000);
+      } catch (error) {
+        const msg = '重启失败：' + formatCdpActionError(error);
+        setCdpBannerNote(msg, 'error');
+        setStatus(msg, 'error');
+      } finally {
+        cdpActionBusy = false;
+        confirmBtn.textContent = prevText;
+        setCdpButtonsDisabled(false);
+      }
+    });
+
     renderControls();
     loadConfig();
+    loadCdpStatus();
   </script>
 </body>
 </html>

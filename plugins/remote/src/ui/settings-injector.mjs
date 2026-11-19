@@ -16,7 +16,9 @@ export function buildScript(panelUrl) {
   const NAV_ID = '${NAV_TESTID}';
   const NAME = ${JSON.stringify(PANEL_NAME)};
   const URL = ${JSON.stringify(panelUrl)};
-  const findDialog = () => document.querySelector('[role="dialog"][aria-label="Settings"]');
+  const findDialog = () =>
+    document.querySelector('[role="dialog"][aria-label="Settings"], [role="dialog"][aria-label="设置"], .settings-modal-container [role="dialog"]')
+    || document.querySelector('.settings-modal-container');
   const findNav = () => document.querySelector('[data-testid="' + NAV_ID + '"]');
   const findFrame = () => document.querySelector('[data-agb="frame"]');
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);

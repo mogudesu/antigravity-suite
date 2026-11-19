@@ -1,6 +1,6 @@
 {
   "name": "antigravity-remote-mogu",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "antigravity远程-mogu：把微信 / QQ / 飞书接入 Antigravity（扫码绑定、流式过程卡、双向同步、文件直传）",

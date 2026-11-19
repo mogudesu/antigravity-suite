@@ -5,7 +5,7 @@
  * 元素引用（ref）保存在隔离世界的 Map 中，页面刷新后失效，需要重新 snapshot。
  */
 (function () {
-  var VERSION = "1.4.0";
+  var VERSION = "1.5.0";
   if (globalThis.__AG_PA && globalThis.__AG_PA.version === VERSION) return;
 
   var REFS = new Map();
@@ -143,11 +143,21 @@
     ].join("|");
   }
 
+  /**
+   * 显示受控指针。x/y 传 null 表示这类动作没有明确坐标：
+   * 指针沿用上一次位置，从未定位过就保持隐藏（不画中央占位指针）。
+   * 视觉层任何异常都不能影响真正的动作。
+   */
   function cursorAt(x, y, action, opts) {
     try {
       var cursor = globalThis.__AGBB_CURSOR;
-      if (cursor && typeof cursor.show === "function") cursor.show(x, y, action, opts);
+      if (cursor && typeof cursor.show === "function") {
+        var cn = x === null || x === undefined || x === "" ? null : x;
+        var cy = y === null || y === undefined || y === "" ? null : y;
+        return cursor.show(cn, cy, action, opts || {});
+      }
     } catch (e) { /* 视觉层不能影响动作 */ }
+    return null;
   }
 
   function cursorOn(el, action) {
@@ -409,24 +419,21 @@
       };
     },
 
-    /** 在视口坐标显示受控鼠标（用于 CDP 坐标点击/滚动） */
+    /** 在视口坐标显示受控鼠标（用于 CDP 坐标点击/滚动）；不传坐标则沿用上次位置 */
     cursorPoint: function (o) {
       o = o || {};
-      var x = Number(o.x);
-      var y = Number(o.y);
-      if (!isFinite(x) || !isFinite(y)) return { ok: false, error: "坐标非法" };
-      cursorAt(x, y, o.action || "move", { persistent: o.persistent === true });
-      return { ok: true, x: x, y: y, action: o.action || "move", persistent: o.persistent === true };
-    },
-
-    /** 在视口中央显示受控鼠标（打开页面 / 读取 / 等待等无坐标动作） */
-    cursorCenter: function (o) {
-      o = o || {};
-      var x = Math.round(window.innerWidth / 2);
-      var y = Math.round(Math.max(96, Math.min(window.innerHeight * 0.42, window.innerHeight - 96)));
-      var persistent = o.persistent !== false;
-      cursorAt(x, y, o.action || "control", { persistent: persistent });
-      return { ok: true, x: x, y: y, action: o.action || "control", persistent: persistent };
+      var x = o.x == null ? null : Number(o.x);
+      var y = o.y == null ? null : Number(o.y);
+      if ((x !== null && !isFinite(x)) || (y !== null && !isFinite(y))) return { ok: false, error: "坐标非法" };
+      var shown = cursorAt(x, y, o.action || "move", { persistent: o.persistent === true });
+      return {
+        ok: true,
+        x: shown && shown.x != null ? shown.x : null,
+        y: shown && shown.y != null ? shown.y : null,
+        action: o.action || "move",
+        persistent: !!(shown && shown.persistent),
+        visible: !!(shown && shown.x != null),
+      };
     },
 
     cursorState: function () {
@@ -620,7 +627,6 @@
       }
       var el = resolve(o);
       if (!el) return { ok: false, error: "未找到要提取的目标元素：" + describeTarget(o) };
-      cursorOn(el, "control");
       return { ok: true, mode: "single", text: trunc(textOf(el), 2000), url: location.href };
     },
 
@@ -645,7 +651,8 @@
         cursorOn(el, "scroll");
       } else {
         window.scrollBy(o.deltaX || 0, o.deltaY || 0);
-        cursorAt(window.innerWidth / 2, window.innerHeight / 2, "scroll");
+        // 整页滚动没有明确坐标：沿用上次位置，从未定位过就不画指针
+        cursorAt(null, null, "scroll");
       }
       return {
         ok: true,

@@ -5,16 +5,18 @@
  * 约定：
  * - Shadow DOM + 固定定位，pointer-events:none，不改变页面布局，不挡点击。
  * - 只在本模块自己的宿主里绘制，重复注入不会产生第二个鼠标。
- * - show() 会在动作点之间平滑移动指针；persistent=true 时控制会话内常驻，
- *   不会因空闲自动淡出。
+ * - show() 只在真的发生动作时移动指针；动作反馈结束后默认 3 秒淡出，不常驻。
+ * - 没有明确坐标的动作沿用上一次位置；从未定位过则保持隐藏，不绘制中央占位指针。
  * - 页面脚本看不到 __AGBB_CURSOR（隔离世界），受保护页面注入失败是预期行为。
  */
 (function () {
-  var VERSION = "1.4.0";
+  var VERSION = "1.5.0";
   var HOST_ID = "agbb-control-cursor-host";
   var STATE_KEY = "__AGBB_CURSOR_STATE__";
-  var HIDE_MS = 45000;
+  var HIDE_MS = 3000;
   var FADE_MS = 180;
+  var LAST_X = null;
+  var LAST_Y = null;
   var REDUCED = false;
   try {
     REDUCED = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -131,6 +133,19 @@
   }
 
   function show(x, y, action, opts) {
+    var hasX = x !== null && x !== undefined && x !== "";
+    var hasY = y !== null && y !== undefined && y !== "";
+    var px = hasX ? Number(x) : NaN;
+    var py = hasY ? Number(y) : NaN;
+    if (!isFinite(px) || !isFinite(py)) {
+      // 没有明确坐标：沿用上次位置；从未定位过就保持隐藏，不画中央占位指针。
+      if (LAST_X === null || LAST_Y === null) return { ok: true, visible: false, skipped: "no-position" };
+      px = LAST_X;
+      py = LAST_Y;
+    }
+    LAST_X = px;
+    LAST_Y = py;
+
     var host = ensure();
     if (!host || !host.shadowRoot) return { ok: false, error: "无法创建鼠标层" };
     var layer = host.shadowRoot.querySelector(".layer");
@@ -139,9 +154,6 @@
     var ring = host.shadowRoot.querySelector(".ring");
     var label = host.shadowRoot.querySelector(".label");
     if (!layer || !spot || !pointer || !ring || !label) return { ok: false, error: "鼠标层未就绪" };
-    var px = Number(x);
-    var py = Number(y);
-    if (!isFinite(px) || !isFinite(py)) return { ok: false, error: "坐标非法" };
 
     host.style.opacity = "1";
     if (spot) spot.style.transform = "translate3d(" + px + "px," + py + "px,0)";
@@ -174,21 +186,35 @@
 
     var state = globalThis[STATE_KEY];
     if (!state || state.host !== host) {
+      // 上一个实例（可能已随页面重渲染被移除）的定时器必须清掉，避免它事后把新指针抹掉。
+      if (state) {
+        if (state.hideTimer) clearTimeout(state.hideTimer);
+        if (state.removeTimer) clearTimeout(state.removeTimer);
+      }
       state = { host: host, ring: ring, label: label, hideTimer: 0, removeTimer: 0, persistent: false };
       globalThis[STATE_KEY] = state;
     }
+    // 默认非常驻：只有显式 persistent:true 才延续到下一次动作，显式 false 或 hide() 立即取消
     if (opts && opts.persistent === true) state.persistent = true;
-    if (opts && opts.persistent === false) state.persistent = false;
+    else if (opts && opts.persistent === false) state.persistent = false;
     clearTimeout(state.removeTimer);
+    state.removeTimer = 0;
     resetTimer(state);
     return { ok: true, x: px, y: py, action: name, persistent: !!state.persistent };
   }
 
   function hide() {
     var state = globalThis[STATE_KEY];
-    if (state && state.hideTimer) clearTimeout(state.hideTimer);
-    if (state && state.host && state.host.parentNode) state.host.parentNode.removeChild(state.host);
+    if (state) {
+      if (state.hideTimer) clearTimeout(state.hideTimer);
+      if (state.removeTimer) clearTimeout(state.removeTimer);
+      state.hideTimer = 0;
+      state.removeTimer = 0;
+      if (state.host && state.host.parentNode) state.host.parentNode.removeChild(state.host);
+    }
     globalThis[STATE_KEY] = null;
+    LAST_X = null;
+    LAST_Y = null;
     return { ok: true };
   }
 

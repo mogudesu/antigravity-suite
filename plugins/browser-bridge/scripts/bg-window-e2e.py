@@ -271,6 +271,41 @@ def main():
         st_shot = data_of(call_tool(mcp, "browser_status", {}))
         print("  · TRACE after screenshot: leaseWindow.focused=" + str((st_shot.get("leaseWindow") or {}).get("focused")) + " activeTab=" + json.dumps(st_shot.get("activeTab"), ensure_ascii=False))
 
+        section("受控指针：点击非中央位置后，截图/快照/读取/等待都不把它拉回中央")
+        clicked2 = data_of(call_tool(mcp, "browser_click", {"selector": "#submit"}))
+        check("再次点击成功（非中央目标）", clicked2.get("ok") is True, json.dumps(clicked2, ensure_ascii=False)[:200])
+        target_x, target_y = clicked2.get("x"), clicked2.get("y")
+        cur0 = (data_of(call_tool(mcp, "browser_status", {})) or {}).get("leaseCursor") or {}
+        check("点击后指针落在目标点", cur0.get("x") is not None and abs(cur0["x"] - target_x) < 2 and abs(cur0["y"] - target_y) < 2, (cur0, target_x, target_y))
+        check("指针不再常驻（persistent=False）", cur0.get("persistent") is False, cur0)
+        t0 = time.time()
+        for label, tool, cargs in (
+            ("screenshot", "browser_screenshot", {}),
+            ("snapshot", "browser_snapshot", {"compact": True}),
+            ("get_text", "browser_get_text", {"selector": "#out"}),
+            ("wait_for", "browser_wait_for", {"text": "用户名", "timeoutMs": 800}),
+        ):
+            op0 = time.time()
+            call_tool(mcp, tool, cargs)
+            print(f"  · read op {label}: {(time.time() - op0) * 1000:.0f}ms")
+            cur_op = (data_of(call_tool(mcp, "browser_status", {"mode": "extension"})) or {}).get("leaseCursor") or {}
+            ok_at_target = cur_op.get("x") is not None and abs(cur_op["x"] - target_x) < 2 and abs(cur_op["y"] - target_y) < 2
+            print(f"  · after {label}: cursor=" + json.dumps(cur_op, ensure_ascii=False))
+            if not ok_at_target and cur_op.get("visible") is not False:
+                check(f"{label} 后指针仍在点击点", False, (cur_op, target_x, target_y))
+                break
+        elapsed = time.time() - t0
+        cur1 = (data_of(call_tool(mcp, "browser_status", {})) or {}).get("leaseCursor") or {}
+        print(f"  · read-loop elapsed={elapsed:.2f}s cursor=" + json.dumps(cur1, ensure_ascii=False))
+        inside_window = cur1.get("x") is not None and abs(cur1["x"] - target_x) < 2 and abs(cur1["y"] - target_y) < 2
+        check("截图/快照/读取/等待后指针仍在点击点（未被居中重置）", inside_window, (cur1, target_x, target_y))
+        if inside_window:
+            viewport = page.viewport_size
+            check("指针明显不在视口中央", abs(cur1["x"] - viewport["width"] / 2) > 60 or abs(cur1["y"] - viewport["height"] / 2) > 60, cur1)
+        time.sleep(3.4)
+        cur2 = (data_of(call_tool(mcp, "browser_status", {})) or {}).get("leaseCursor") or {}
+        check("动作反馈约 3 秒后指针淡出（不常驻）", cur2.get("visible") is False, cur2)
+
         section("browser_tabs new lands in lease window")
         sw = ctx.service_workers[0]
         sw.evaluate("""(() => {
@@ -331,6 +366,43 @@ def main():
         st4 = data_of(call_tool(mcp, "browser_status", {}))
         lw4 = st4.get("leaseWindow") or {}
         check("lease window focused == True after explicit activate", lw4.get("focused") is True, json.dumps(lw4))
+
+        section("用户把控制标签拖进自己的窗口 -> 旧租约必须失效")
+        lease_tab_id = (st4.get("leaseTab") or {}).get("id")
+        # 注意：上一次显式 activate 已把 lease 窗口前台化，此刻 activeTab 就是 lease 标签，
+        # 所以「用户窗口」要取 activate 之前记录的 initial_win。
+        user_win_id = initial_win
+        moved = sw.evaluate(
+            """async ([tabId, winId]) => {
+                 try {
+                   await chrome.tabs.move(tabId, { windowId: winId, index: -1 });
+                   const t = await chrome.tabs.get(tabId);
+                   return { ok: true, tabId: t.id, windowId: t.windowId };
+                 } catch (e) { return { ok: false, error: String(e) }; }
+               }""",
+            [lease_tab_id, user_win_id],
+        )
+        check("模拟移动成功（控制标签进入用户窗口）", moved.get("ok") is True and moved.get("windowId") == user_win_id, json.dumps(moved, ensure_ascii=False))
+        st5 = data_of(call_tool(mcp, "browser_status", {}))
+        inv = st5.get("leaseInvalidation") or {}
+        check("移动后租约被清空", st5.get("leaseTabId") is None, json.dumps(st5.get("leaseTabId")))
+        check("失效原因记录为 window-moved", inv.get("reason") == "window-moved", json.dumps(inv, ensure_ascii=False))
+        check("失效记录里 tabId 指向被移走的标签", inv.get("tabId") == lease_tab_id, json.dumps(inv, ensure_ascii=False))
+        listed = data_of(call_tool(mcp, "browser_tabs", {"action": "list"}))
+        still_open = any(t.get("id") == lease_tab_id for t in (listed.get("tabs") or []))
+        check("用户那个页面仍在（没被关闭）", still_open, json.dumps([t.get("id") for t in (listed.get("tabs") or [])]))
+        check("移动后不再有 lease", listed.get("leaseTabId") is None, json.dumps(listed.get("leaseTabId")))
+
+        section("失效后重新控制：另开后台窗口，不碰用户窗口")
+        reopened = data_of(call_tool(mcp, "browser_open", {"url": url}))
+        check("失效后控制仍可用", reopened.get("ok") is True, json.dumps(reopened, ensure_ascii=False)[:200])
+        st6 = data_of(call_tool(mcp, "browser_status", {}))
+        lw6 = st6.get("leaseWindow") or {}
+        lt6 = st6.get("leaseTab") or {}
+        check("新租约在新后台窗口（与用户窗口不同）", lw6.get("id") is not None and lw6.get("id") != user_win_id, json.dumps(lw6))
+        check("新后台窗口不抢焦点", lw6.get("focused") is False, json.dumps(lw6))
+        check("新租约标签在该窗口内 active", lt6.get("active") is True, json.dumps(lt6))
+        check("用户原页面 DOM 未被改写", page.evaluate("document.getElementById('username').value") == "", repr(page.evaluate("document.getElementById('username').value")))
 
         ctx.close()
 

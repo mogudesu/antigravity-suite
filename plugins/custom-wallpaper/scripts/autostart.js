@@ -97,13 +97,19 @@ function evaluate(wsUrl, expression) {
   });
 }
 
+function isMainIdePage(target) {
+  if (!target || target.type !== 'page') return false;
+  const u = String(target.url || '');
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(u)) return false;
+  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(u)) return false;
+  return true;
+}
+
 async function inspectPage() {
   const port = readPort();
   if (!port) return null;
   const targets = await fetchTargets(port);
-  const page = (Array.isArray(targets) ? targets : []).find((target) =>
-    target.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(target.url || '')
-  );
+  const page = (Array.isArray(targets) ? targets : []).find(isMainIdePage);
   if (!page || !page.webSocketDebuggerUrl) return null;
   const state = await evaluate(page.webSocketDebuggerUrl, `(() => ({
     ready: !!document.querySelector('.agy-shell') && !!document.querySelector('[data-testid="settings-button"]'),
@@ -120,13 +126,12 @@ async function main() {
   }
   const port = readPort();
   if (!port) {
+    process.stderr.write('[Wallpaper] DevToolsActivePort not found. Antigravity v2.33+ may have started without --remote-debugging-port=0; use the Starlight Console to repair shortcuts or relaunch with CDP.\n');
     process.stdout.write('{}\n');
     process.exit(0);
   }
   const initialTargets = await fetchTargets(port);
-  const hasIdeTarget = Array.isArray(initialTargets) && initialTargets.some((target) =>
-    target.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(target.url || '')
-  );
+  const hasIdeTarget = Array.isArray(initialTargets) && initialTargets.some(isMainIdePage);
   if (!hasIdeTarget) {
     process.stdout.write('{}\n');
     process.exit(0);

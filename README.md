@@ -67,6 +67,8 @@ cd antigravity-suite
 
 拷贝完成后重启或刷新 Antigravity，插件即刻自动加载！
 
+> 💡 **Antigravity v2.33+ 说明**：`install.ps1` 会自动为桌面/开始菜单快捷方式补全 `--remote-debugging-port=0` 调试参数，以支持星夜美化注入与远程工作台连接。
+
 ---
 
 ## 🛠️ 一键同步与更新推送 (`sync-push.ps1`)

@@ -36,12 +36,13 @@ AUTOSTART_JS = os.path.join(SCRIPTS_DIR, "autostart.js")
 RESTORE_JS = os.path.join(SCRIPTS_DIR, "restore.js")
 UPDATE_JS = os.path.join(SCRIPTS_DIR, "update.js")
 MCP_PROFILE_JS = os.path.join(SCRIPTS_DIR, "mcp-profile.js")
+CDP_BOOTSTRAP_JS = os.path.join(SCRIPTS_DIR, "cdp-bootstrap.js")
 UPDATE_CFG_PATH = os.path.join(PLUGIN_DIR, "config", "update.json")
 UPDATE_STATE_PATH = os.path.join(PLUGIN_DIR, "config", "update-state.json")
 WALLPAPER_PATH = os.path.join(PLUGIN_DIR, "assets", "wallpaper.jpg")
 
 LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost)(?::\d+)?$", re.I)
-LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?$", re.I)
+LOOPBACK_ORIGIN_RE = re.compile(r"^(?:https?://(?:127\.0\.0\.1|localhost)(?::\d+)?|plugin://[a-z0-9._-]+)$", re.I)
 SIDECAR_TOKEN = secrets.token_urlsafe(24)
 
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -76,6 +77,9 @@ _telemetry_cache = {}
 _live_lock = threading.Lock()
 _live_process = None
 _watch_state = {"last": 0, "available": False, "ran": 0, "lastRun": 0, "error": ""}
+_cdp_lock = threading.Lock()
+_cdp_cache = {"at": 0.0, "data": None}
+CDP_STATUS_CACHE_TTL = 5.0
 RUNTIME_PORT = [39290]
 
 MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -384,6 +388,35 @@ def update_command(args, timeout=45):
 def mcp_profile_command(args, timeout=20):
     """Run scripts/mcp-profile.js and return its JSON result."""
     return run_node_json(MCP_PROFILE_JS, args, timeout=timeout, label="mcp-profile")
+
+
+def invalidate_cdp_cache():
+    with _cdp_lock:
+        _cdp_cache["at"] = 0.0
+        _cdp_cache["data"] = None
+
+
+def cdp_bootstrap_command(args, timeout=15):
+    """Run scripts/cdp-bootstrap.js and return its JSON result."""
+    if args and args[0] in ("repair-shortcuts", "relaunch"):
+        invalidate_cdp_cache()
+    result = run_node_json(CDP_BOOTSTRAP_JS, args, timeout=timeout, label="cdp-bootstrap")
+    if args and args[0] in ("repair-shortcuts", "relaunch"):
+        invalidate_cdp_cache()
+    return result
+
+
+def cdp_status_cached(force=False):
+    with _cdp_lock:
+        now = time.monotonic()
+        if not force and _cdp_cache["data"] is not None and (now - _cdp_cache["at"]) < CDP_STATUS_CACHE_TTL:
+            return dict(_cdp_cache["data"])
+        data = cdp_bootstrap_command(["status"])
+        if isinstance(data, dict):
+            _cdp_cache["at"] = time.monotonic()
+            _cdp_cache["data"] = dict(data)
+            return dict(data)
+        return data
 
 
 def update_status():
@@ -798,7 +831,23 @@ def trigger_autostart():
 
 def delayed_autostart():
     time.sleep(3)
+    if not devtools_page_available():
+        try:
+            cdp_bootstrap_command(["repair-shortcuts"])
+        except Exception as error:
+            print("[WallpaperSidecar] Shortcut repair skipped:", error, flush=True)
     trigger_autostart()
+
+
+IDE_WORKBENCH_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost):\d+/", re.I)
+IDE_EXCLUDED_URL_RE = re.compile(r"sidecar|devtools|chrome-extension:|plugin:", re.I)
+
+
+def _is_ide_workbench_page(item):
+    if not isinstance(item, dict) or item.get("type") != "page":
+        return False
+    url = str(item.get("url") or "")
+    return bool(IDE_WORKBENCH_URL_RE.match(url)) and not bool(IDE_EXCLUDED_URL_RE.search(url))
 
 
 def devtools_page_available():
@@ -810,7 +859,7 @@ def devtools_page_available():
         req = urllib.request.urlopen("http://127.0.0.1:%d/json" % port, timeout=1.5)
         targets = json.loads(req.read().decode("utf-8", "replace"))
         return any(
-            item.get("type") == "page" and str(item.get("url", "")).startswith("https://127.0.0.1:")
+            _is_ide_workbench_page(item)
             for item in (targets if isinstance(targets, list) else [])
         )
     except Exception as error:
@@ -1724,7 +1773,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             "script-src 'unsafe-inline'; "
             "style-src 'unsafe-inline'; "
             "media-src 'self'; "
-            "frame-ancestors 'self' https://127.0.0.1:* http://127.0.0.1:* https://localhost:* http://localhost:*"
+            "frame-ancestors 'self' https://127.0.0.1:* http://127.0.0.1:* https://localhost:* http://localhost:* plugin://*"
         )
         self._bytes(
             200,
@@ -1780,7 +1829,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
                     html = html.replace("</head>", boot_script + "\n</head>", 1)
                 else:
                     html = boot_script + html
-                csp = "frame-ancestors 'self' https://127.0.0.1:* http://127.0.0.1:* https://localhost:* http://localhost:*"
+                csp = "frame-ancestors 'self' https://127.0.0.1:* http://127.0.0.1:* https://localhost:* http://localhost:* plugin://*"
                 self._bytes(
                     200,
                     html.encode("utf-8"),
@@ -1883,6 +1932,16 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             self._json(200, control_status())
             return
 
+        if path == "/api/cdp/status":
+            try:
+                data = cdp_status_cached()
+                if isinstance(data, dict):
+                    data["watch"] = dict(_watch_state)
+                self._json(200, data)
+            except Exception as error:
+                self._json(500, {"ok": False, "error": str(error), "watch": dict(_watch_state)})
+            return
+
         if path == "/api/i18n/legacy-status":
             self._json(200, legacy_status())
             return
@@ -1971,8 +2030,43 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             cfg = load_config()
             cfg["enabled"] = True
             save_config(cfg)
-            threading.Thread(target=trigger_apply, daemon=True).start()
-            self._json(200, {"ok": True})
+            if devtools_page_available():
+                threading.Thread(target=trigger_apply, daemon=True).start()
+                self._json(200, {"ok": True, "cdpAvailable": True, "cdpState": "ready"})
+                return
+            st = {}
+            try:
+                res = cdp_status_cached(force=True)
+                if isinstance(res, dict):
+                    st = res
+            except Exception as error:
+                st = {"state": "not-running", "message": f"未检测到 CDP 调试端口: {error}"}
+            self._json(200, {
+                "ok": True,
+                "cdpAvailable": False,
+                "cdpState": st.get("state") or "not-running",
+                "message": st.get("message") or "未检测到 CDP 调试端口",
+            })
+            return
+
+        if path == "/api/cdp/repair-shortcuts":
+            invalidate_cdp_cache()
+            try:
+                data = cdp_bootstrap_command(["repair-shortcuts"])
+                invalidate_cdp_cache()
+                self._json(200, data)
+            except Exception as error:
+                self._json(500, {"ok": False, "error": str(error)})
+            return
+
+        if path == "/api/cdp/relaunch":
+            invalidate_cdp_cache()
+            try:
+                data = cdp_bootstrap_command(["relaunch"])
+                invalidate_cdp_cache()
+                self._json(200, data)
+            except Exception as error:
+                self._json(500, {"ok": False, "error": str(error)})
             return
 
         if path == "/api/media/register":

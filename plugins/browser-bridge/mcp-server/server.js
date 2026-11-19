@@ -172,13 +172,25 @@ function withSession(args) {
   return copy;
 }
 
-function resolveTrack(name, args = {}) {
-  if (EXTENSION_ONLY_TOOLS.has(name)) return "extension";
-  if (ISOLATED_ONLY_TOOLS.has(name)) return "isolated";
+/**
+ * 解析本次调用落在哪条执行轨，并记录来源：
+ * - tool-forced：工具只能走这条轨（录制回放/扩展重载固定 extension，登录态固定 isolated）
+ * - explicit-argument：调用方显式传了 mode
+ * - session：沿用同一 sessionId 上此前显式设定的模式
+ * - default：以上都没有，落到 DEFAULT_TRACK_MODE（默认 isolated + headless）
+ * browser_status 会把这个来源一起返回，用来定位「误入扩展通道」的调用。
+ */
+function resolveTrackInfo(name, args = {}) {
+  if (EXTENSION_ONLY_TOOLS.has(name)) return { track: "extension", source: "tool-forced" };
+  if (ISOLATED_ONLY_TOOLS.has(name)) return { track: "isolated", source: "tool-forced" };
   const sid = (args && args.sessionId) || PROCESS_SESSION_ID;
   const rawExplicit = args && args.mode;
-  if (rawExplicit === "extension" || rawExplicit === "isolated") return rawExplicit;
-  return sessionTrackModes.get(sid) || DEFAULT_TRACK_MODE;
+  if (rawExplicit === "extension" || rawExplicit === "isolated") {
+    return { track: rawExplicit, source: "explicit-argument" };
+  }
+  const inherited = sessionTrackModes.get(sid);
+  if (inherited) return { track: inherited, source: "session" };
+  return { track: DEFAULT_TRACK_MODE, source: "default" };
 }
 
 const GONE_CODES = new Set([
@@ -282,10 +294,12 @@ async function recordCall(name, args, timeoutMs) {
   }
 }
 
-function annotateToolResult(result, track, sid) {
+function annotateToolResult(result, track, sid, modeInfo = {}) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return result;
   if (result.mode === undefined) result.mode = track;
   if (result.sessionId === undefined) result.sessionId = sid;
+  if (result.modeSource === undefined) result.modeSource = modeInfo.source || "default";
+  if (result.defaultMode === undefined) result.defaultMode = DEFAULT_TRACK_MODE;
   if (result.headless === undefined) {
     result.headless = track === "isolated"
       ? (isolatedEngine.authWindowContext ? false : isolatedEngine.headless)
@@ -303,7 +317,8 @@ async function dispatchBrowserLaunch(rawArgs) {
   const args = withSession(rawArgs);
   const sid = args.sessionId;
   const explicitMode = args.mode === "extension" || args.mode === "isolated" ? args.mode : null;
-  const track = resolveTrack("browser_launch", args);
+  const trackInfo = resolveTrackInfo("browser_launch", args);
+  const track = trackInfo.track;
   const isDryRun = args.dryRun === true || process.env.AG_BRIDGE_DRY_RUN === "1";
 
   let result;
@@ -337,7 +352,7 @@ async function dispatchBrowserLaunch(rawArgs) {
     }
   }
 
-  annotateToolResult(result, track, sid);
+  annotateToolResult(result, track, sid, trackInfo);
   if (!isDryRun && explicitMode && result && result.ok === true) {
     sessionTrackModes.set(sid, explicitMode);
   }
@@ -348,10 +363,13 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
   if (!bridge || !bridge.started) throw new BridgeError("BRIDGE_UNAVAILABLE", bridgeError || "桥接尚未就绪");
   const args = withSession(rawArgs);
   const sid = args.sessionId;
-  const track = resolveTrack(name, args);
+  const trackInfo = resolveTrackInfo(name, args);
+  const track = trackInfo.track;
+  // 录制回放相关的分支在本地加工结果，这里统一补 mode/modeSource/sessionId
+  const asExt = (res) => annotateToolResult(res, "extension", sid, { source: "tool-forced" });
 
   if (name === "browser_extension_reload") {
-    return annotateToolResult(await reloadExtension(), "extension", sid);
+    return annotateToolResult(await reloadExtension(), "extension", sid, { source: "tool-forced" });
   }
 
   if (name === "browser_launch") {
@@ -371,25 +389,25 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
         cookies: Array.isArray(extCookiesRes.cookies) ? extCookiesRes.cookies : (args.cookies || []),
       });
       const res = await isolatedEngine.browser_auth_sync(merged);
-      return Object.assign({ sourceUrl: extCookiesRes.url, syncedFromExtension: true }, res);
+      return annotateToolResult(Object.assign({ sourceUrl: extCookiesRes.url, syncedFromExtension: true }, res), "isolated", sid, { source: "tool-forced" });
     }
-    return await isolatedEngine.browser_auth_sync(args);
+    return annotateToolResult(await isolatedEngine.browser_auth_sync(args), "isolated", sid, { source: "tool-forced" });
   }
 
   if (name === "browser_open_auth_window") {
-    return await isolatedEngine.browser_open_auth_window(args);
+    return annotateToolResult(await isolatedEngine.browser_open_auth_window(args), "isolated", sid, { source: "tool-forced" });
   }
 
   if (name === "browser_record_stop") {
     const extRes = await recordCall("browser_record_stop", args, timeoutMs);
     if (!extRes || extRes.ok === false || !extRes.recording) {
-      return extRes;
+      return asExt(extRes);
     }
     if (args && args.save === false) {
-      return extRes;
+      return asExt(extRes);
     }
     const saved = saveRecording(extRes.recording, { title: args && args.title });
-    return {
+    return asExt({
       ok: true,
       status: extRes.status || "stopped",
       recordingId: saved.recordingId,
@@ -400,20 +418,20 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
       userNotes: saved.userNotes,
       extractTargets: saved.extractTargets,
       recording: saved.recording,
-    };
+    });
   }
 
   if (name === "browser_record_list") {
     const action = (args && args.action) || "status";
     if (action === "list") {
       const items = listRecordings(args && args.limit);
-      return {
+      return asExt({
         ok: true,
         action: "list",
         recordingsDir: getRecordingsDir(),
         count: items.length,
         recordings: items,
-      };
+      });
     }
     if (action === "get") {
       const targetId = (args && args.recordingId) || "latest";
@@ -427,14 +445,14 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
         } catch (e) { /* ignore */ }
       }
       if (!rec) {
-        return { ok: false, error: "未找到指定的录制记录：" + targetId };
+        return asExt({ ok: false, error: "未找到指定的录制记录：" + targetId });
       }
-      return {
+      return asExt({
         ok: true,
         action: "get",
         recordingId: rec.recordingId,
         recording: rec,
-      };
+      });
     }
     // action === "status"
     let extStatus = null;
@@ -448,14 +466,14 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
       } catch (e) { /* ignore */ }
     }
     const recent = listRecordings(5);
-    return {
+    return asExt({
       ok: true,
       action: "status",
       recordingsDir: getRecordingsDir(),
       activeRecording: (extStatus && extStatus.activeRecording) || null,
       latestSaved: recent[0] || null,
       recentRecordings: recent,
-    };
+    });
   }
 
   if (name === "browser_record_replay") {
@@ -467,10 +485,10 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
       const idOrPath = (args && (args.workflowPath || args.recordingId)) || "latest";
       const loaded = loadRecording(idOrPath, { allowWorkflowFile: hasWorkflowPath });
       if (!loaded || !Array.isArray(loaded.steps) || !loaded.steps.length) {
-        return {
+        return asExt({
           ok: false,
           error: "找不到可回放的录制步骤（" + idOrPath + "）。请提供有效的 recordingId、workflowPath 或 steps 数组。",
-        };
+        });
       }
       rawSteps = loaded.steps;
       paramDefs = loaded.parameters || loaded.suggestedParameters || {};
@@ -478,18 +496,18 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
     }
     const interpolated = interpolateSteps(rawSteps, (args && args.vars) || {}, paramDefs);
     const replayRes = await recordCall("browser_record_replay", Object.assign({}, args, { steps: interpolated }), timeoutMs);
-    return Object.assign({
+    return asExt(Object.assign({
       sourceTitle: sourceTitle || undefined,
       appliedVars: (args && args.vars) || {},
-    }, replayRes);
+    }, replayRes));
   }
 
   if (track === "isolated" && typeof isolatedEngine[name] === "function") {
     try {
       const res = await isolatedEngine[name](args);
-      return annotateToolResult(res, "isolated", sid);
+      return annotateToolResult(res, "isolated", sid, trackInfo);
     } catch (e) {
-      if (e && e.payload) return annotateToolResult(e.payload, "isolated", sid);
+      if (e && e.payload) return annotateToolResult(e.payload, "isolated", sid, trackInfo);
       throw e;
     }
   }
@@ -497,7 +515,7 @@ async function executeLeaderTool(name, rawArgs, timeoutMs) {
   const extArgs = Object.assign({}, args);
   if (extArgs.mode === "extension" || extArgs.mode === "isolated") delete extArgs.mode;
   delete extArgs.sessionId;
-  return annotateToolResult(await bridge.call(name, extArgs, timeoutMs), "extension", sid);
+  return annotateToolResult(await bridge.call(name, extArgs, timeoutMs), "extension", sid, trackInfo);
 }
 
 /* ------------------------------------------------- 访问 Leader 的本地 HTTP */

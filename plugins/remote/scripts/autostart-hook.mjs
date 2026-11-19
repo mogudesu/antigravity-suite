@@ -53,7 +53,7 @@ function writeHookJson() {
 async function main() {
   const port = readDevToolsPort();
   if (!port) {
-    console.error('[antigravity-remote-mogu] 没读到 DevToolsActivePort：Antigravity 可能还没启动完成');
+    console.error('[antigravity-remote-mogu] 没读到 DevToolsActivePort：Antigravity 可能还没启动完成（如已升级至 Antigravity v2.33+，请通过带 --remote-debugging-port=0 的快捷方式重启客户端）');
   }
   const alreadyAlive = await hubAlive();
   if (!alreadyAlive) {
