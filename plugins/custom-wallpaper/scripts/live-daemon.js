@@ -36,8 +36,9 @@ function fetchTargets(port) {
 const isMainIdePage = (target) => {
   if (!target || target.type !== 'page') return false;
   const u = String(target.url || '');
-  if (!/^https:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(u)) return false;
-  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(u)) return false;
+  const base = u.split(/[?#]/, 1)[0];
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(base)) return false;
+  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(base)) return false;
   return true;
 };
 
@@ -154,6 +155,9 @@ function buildExpression(payload) {
       }
       if (typeof p.videoPreviewEnabled === 'boolean') {
         document.documentElement.classList.toggle('ag-video-preview-disabled', !p.videoPreviewEnabled);
+      }
+      if (typeof p.hideHolidayDecor === 'boolean') {
+        document.documentElement.classList.toggle('ag-show-holiday-decor', p.hideHolidayDecor === false);
       }
       document.dispatchEvent(new CustomEvent('ag-config-updated', { detail: p }));
     }

@@ -18,6 +18,7 @@ Antigravity DOM), injects the engine, and proves:
 """
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -44,7 +45,7 @@ def main():
     engine_src = ENGINE.read_text(encoding="utf-8")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=True, **({"executable_path": os.environ["AG_TEST_CHROMIUM"]} if os.environ.get("AG_TEST_CHROMIUM") else {}))
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(FIXTURE.as_uri(), wait_until="load")
 
@@ -174,12 +175,18 @@ def main():
                 zh: window.__agI18n.translate('Settings', 'zh-CN'),
                 en: window.__agI18n.translate('设置', 'en'),
                 dyn: window.__agI18n.translate('See all (42)', 'zh-CN'),
+                greet1: window.__agI18n.translate('Hey 上坂蘑菇, what should we build today?', 'zh-CN'),
+                greet2: window.__agI18n.translate('Welcome back, Alice. Where should we pick up?', 'zh-CN'),
                 unknown: window.__agI18n.translate('Please fix my login', 'zh-CN')
             })"""
         )
         check("translate() EN->ZH", helper["zh"] == "设置", helper)
         check("translate() ZH->EN", helper["en"] == "Settings", helper)
         check("translate() dynamic template", helper["dyn"] == "查看全部 (42)", helper)
+        check("translate() welcome greeting includes Chinese time greeting & user name",
+              isinstance(helper["greet1"], str) and "上坂蘑菇" in helper["greet1"] and "·" in helper["greet1"]
+              and isinstance(helper["greet2"], str) and "Alice" in helper["greet2"] and "·" in helper["greet2"],
+              helper)
         check("translate() leaves arbitrary prose alone", helper["unknown"] is None, helper)
 
         page.evaluate("() => window.__agI18n.stop()")

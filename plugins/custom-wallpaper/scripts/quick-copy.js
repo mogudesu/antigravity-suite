@@ -360,7 +360,9 @@
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
   document.addEventListener("ag-config-updated", schedule);
-  const timer = bus ? bus.onTick("quick-copy", 1500, tick) : setInterval(tick, 1500);
+  const timer = bus
+    ? bus.onTick("quick-copy", 4500, tick)
+    : setInterval(() => { if (!document.hidden) tick(); }, 4500);
   window.__agQuickCopyDispose = () => {
     if (scheduled) clearTimeout(scheduled);
     scheduled = 0;

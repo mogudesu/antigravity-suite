@@ -31,7 +31,7 @@ foreach ($item in $Mapping) {
     
     if (Test-Path $srcPath) {
         Write-Host "  -> 同步: $($item.Src) => $($item.Dest)" -ForegroundColor Gray
-        robocopy $srcPath $destPath /MIR /XD "node_modules" "__pycache__" ".git" "snapshots" "dist" ".backup-*" /XF "*.log" "*.tmp" "*.bak" ".sidecar-lock.json" ".sidecar-token" "runtime.json" "update-state.json" "custom-wallpaper.*" /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+        robocopy $srcPath $destPath /MIR /XD "node_modules" "__pycache__" ".git" "snapshots" "dist" "dist-*" ".cache" ".backup-*" "acceptance-*" /XF "*.log" "*.tmp" "*.bak" ".sidecar-lock.json" ".sidecar-token" "runtime.json" "update-state.json" "custom-wallpaper.*" /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
     } else {
         Write-Warning "未找到本地路径: $srcPath"
     }

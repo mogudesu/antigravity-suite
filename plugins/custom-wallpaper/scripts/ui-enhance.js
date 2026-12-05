@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UI_VERSION = '5.3.0';
+  const UI_VERSION = '6.0.4';
   // 同一页面只允许一套实例：相同版本复用并刷新；版本升级时先释放旧实例再热装载。
   const prevInstalled = Boolean(window.__agExtendedUiInstalled);
   const prevVersion = String(window.__agExtendedUiVersion || '');
@@ -127,11 +127,11 @@
   const USAGE_ENDPOINTS = Array.isArray(window.__AG_USAGE_ENDPOINTS) ? window.__AG_USAGE_ENDPOINTS : [];
   const EFFORT_CANONICAL = [
     { key: 'off', rank: 0, label: '关', fullLabel: '关闭', triggerSuffix: 'Off', domText: 'Off', aliases: ['off', 'none', 'disabled', 'close', '关', '关闭', '无'] },
-    { key: 'minimal', rank: 1, label: '极低', fullLabel: '极低', triggerSuffix: 'Minimal', domText: 'Minimal', aliases: ['minimal', 'min', 'lowest', 'verylow', 'very-low', '极低', '最低'] },
+    { key: 'minimal', rank: 1, label: '极低', fullLabel: '极低', triggerSuffix: 'Minimal', domText: 'Minimal', aliases: ['minimal', 'min', 'lowest', 'verylow', 'very-low', 'very low', '极低', '最低'] },
     { key: 'low', rank: 2, label: '低', fullLabel: '低', triggerSuffix: 'Low', domText: 'Low', aliases: ['low', '低'] },
     { key: 'medium', rank: 3, label: '中', fullLabel: '中', triggerSuffix: 'Medium', domText: 'Medium', aliases: ['medium', 'med', 'normal', 'standard', 'balanced', 'default', '中', '中等', '标准'] },
     { key: 'high', rank: 4, label: '高', fullLabel: '高', triggerSuffix: 'High', domText: 'High', aliases: ['high', '高'] },
-    { key: 'xhigh', rank: 5, label: '极高', fullLabel: '极高', triggerSuffix: 'Extra', domText: 'XHigh', aliases: ['xhigh', 'x-high', 'extra', 'extrahigh', 'extra-high', 'veryhigh', 'very-high', '极高', '超高'] },
+    { key: 'xhigh', rank: 5, label: '极高', fullLabel: '极高', triggerSuffix: 'Extra', domText: 'XHigh', aliases: ['xhigh', 'x-high', 'extra', 'extrahigh', 'extra-high', 'extra high', 'veryhigh', 'very-high', 'very high', '极高', '超高'] },
     { key: 'max', rank: 6, label: '极限', fullLabel: '极限', triggerSuffix: 'Max', domText: 'Max', aliases: ['max', 'ultra', 'maximum', 'highest', '极限', '最大'] }
   ];
   const EFFORT_ALIAS_MAP = new Map();
@@ -200,11 +200,22 @@
   }
 
   function getModelTrigger() {
-    return document.querySelector('[data-testid="model-selector-trigger"]');
+    const triggers = Array.from(document.querySelectorAll('[data-testid="model-selector-trigger"]'))
+      .filter((el) => !el.closest('[data-testid="subagent-tab-conversation"]'));
+    if (!triggers.length) return null;
+    const visible = triggers.find((el) => {
+      if (typeof el.checkVisibility === 'function') {
+        try { return el.checkVisibility(); } catch (error) {}
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 || rect.height > 0;
+    });
+    return visible || triggers[0];
   }
 
   function getVisibleMenus() {
     return Array.from(document.querySelectorAll('[role="menu"]')).filter((menu) => {
+      if (menu.id === 'ag-context-menu') return false;
       const rect = menu.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     });
@@ -557,19 +568,141 @@
     return null;
   }
 
-  function getModelContext() {
-    const trigger = getModelTrigger();
-    if (!trigger) return null;
-    const keys = Object.keys(trigger);
-    const fiberKey = keys.find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
-    if (!fiberKey) return null;
-    let fiber = trigger[fiberKey];
-    for (let depth = 0; fiber && depth < 40; depth += 1) {
-      const val = fiber.memoizedProps && fiber.memoizedProps.value;
-      if (val && typeof val === 'object' && val.effortIndex && typeof val.effortIndex.get === 'function' && typeof val.setSelectedModel === 'function') {
-        return val;
+  function isOrchestratorModel(modelOrLabel) {
+    if (!modelOrLabel) return false;
+    if (typeof modelOrLabel === 'string') {
+      return /\borchestrator\b|编排/i.test(modelOrLabel);
+    }
+    const modelId = String(modelOrLabel.modelId || '');
+    const label = String(modelOrLabel.label || '');
+    const triggerLabel = String(modelOrLabel.triggerLabel || '');
+    return modelId === 'gemini-pro-orchestrator' ||
+      modelId.startsWith('gemini-pro-orchestrator-') ||
+      /orchestrator/i.test(modelId) ||
+      /\borchestrator\b|编排/i.test(label) ||
+      /\borchestrator\b|编排/i.test(triggerLabel);
+  }
+
+  function normalizeModelFamilySlug(value) {
+    return String(value || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function stripOrchestratorPrefix(label) {
+    return String(label || '')
+      .replace(/^(?:orchestrator|编排(?:\s*模式)?)\s*[:·-]?\s*/i, '')
+      .trim();
+  }
+
+  const EFFORT_STARS_HTML = '';
+
+  const EFFORT_ORBIT_HTML = '';
+
+  function modelFamilyFromModelId(modelId) {
+    return normalizeModelFamilySlug(
+      String(modelId || '').replace(/-(?:off|none|minimal|min|low|medium|med|high|xhigh|extra|max)$/i, '')
+    );
+  }
+
+  function findTierMapForOption(indexMap, opt, fallbackList, labelFallback) {
+    if (indexMap && typeof indexMap.entries === 'function') {
+      const optionCandidates = [opt].filter(Boolean);
+      // Some native Orchestrator UIs expose a dedicated planner ref separately
+      // from selectedModel. Only match when that ref resolves to a real option.
+      if (labelFallback && typeof labelFallback === 'object') optionCandidates.push(labelFallback);
+      for (const candidate of optionCandidates) {
+        for (const [base, tierMap] of indexMap.entries()) {
+          if (!(tierMap && typeof tierMap.entries === 'function')) continue;
+          for (const [, candidateOpt] of tierMap.entries()) {
+            if (optionMatchesSelected(candidateOpt, candidate)) {
+              return { base, tierMap };
+            }
+          }
+        }
       }
-      fiber = fiber.return;
+
+      const rawLabel = (opt && (opt.label || opt.triggerLabel)) || (typeof labelFallback === 'string' ? labelFallback : '') || '';
+      const cleanedLabel = stripOrchestratorPrefix(rawLabel);
+      const parsedSel = parseModelLabelSuffix(rawLabel) || (cleanedLabel && cleanedLabel !== rawLabel ? parseModelLabelSuffix(cleanedLabel) : null);
+      const baseCandidates = [];
+      if (parsedSel && parsedSel.base) {
+        baseCandidates.push(parsedSel.base, stripOrchestratorPrefix(parsedSel.base));
+      }
+      if (cleanedLabel) baseCandidates.push(cleanedLabel);
+      if (rawLabel) baseCandidates.push(rawLabel);
+
+      for (const candidate of baseCandidates) {
+        if (candidate && typeof indexMap.get === 'function' && indexMap.has(candidate)) {
+          const hit = indexMap.get(candidate);
+          if (hit && typeof hit.entries === 'function') return { base: candidate, tierMap: hit };
+        }
+      }
+
+      const slugCandidates = new Set(baseCandidates.map(normalizeModelFamilySlug).filter(Boolean));
+      const idSlug = opt && opt.modelId ? modelFamilyFromModelId(opt.modelId) : '';
+      if (idSlug) slugCandidates.add(idSlug);
+
+      for (const [key, tierMap] of indexMap.entries()) {
+        if (!(tierMap && typeof tierMap.entries === 'function')) continue;
+        if (slugCandidates.has(normalizeModelFamilySlug(key))) {
+          return { base: key, tierMap };
+        }
+      }
+    }
+
+    if (Array.isArray(fallbackList) && fallbackList.length) {
+      const rawLabel = (opt && (opt.label || opt.triggerLabel)) || (typeof labelFallback === 'string' ? labelFallback : '') || '';
+      const cleanedLabel = stripOrchestratorPrefix(rawLabel);
+      const parsedOpt = parseModelLabelSuffix(rawLabel) || parseModelLabelSuffix(cleanedLabel);
+      const targetSlug = normalizeModelFamilySlug(parsedOpt ? stripOrchestratorPrefix(parsedOpt.base) : cleanedLabel);
+      const idSlug = opt && opt.modelId ? modelFamilyFromModelId(opt.modelId) : '';
+      const grouped = new Map();
+      let displayBase = parsedOpt ? stripOrchestratorPrefix(parsedOpt.base) : cleanedLabel;
+      fallbackList.forEach((item) => {
+        if (!item) return;
+        const itemParsed = parseModelLabelSuffix(item.label || item.triggerLabel || '');
+        const itemBaseSlug = itemParsed ? normalizeModelFamilySlug(stripOrchestratorPrefix(itemParsed.base)) : '';
+        const itemIdSlug = item.modelId ? modelFamilyFromModelId(item.modelId) : '';
+        const matches = (targetSlug && itemBaseSlug && targetSlug === itemBaseSlug) ||
+          (idSlug && itemIdSlug && idSlug === itemIdSlug);
+        if (matches && itemParsed) {
+          if (!displayBase) displayBase = stripOrchestratorPrefix(itemParsed.base);
+          grouped.set(itemParsed.spec.key, item);
+        }
+      });
+      if (grouped.size > 0) {
+        return { base: displayBase || 'Orchestrator', tierMap: grouped };
+      }
+    }
+    return null;
+  }
+
+  function hasUsableModelContext(val) {
+    if (!val || typeof val !== 'object') return false;
+    const hasNormal = Boolean(val.effortIndex && typeof val.effortIndex.get === 'function' && typeof val.setSelectedModel === 'function');
+    const hasOrch = (isOrchestratorModel(val.selectedModel) && typeof val.setSelectedModel === 'function') || Array.isArray(val.orchestratorPlanners) ||
+      Boolean(val.orchestratorPlannerIndex && typeof val.orchestratorPlannerIndex.get === 'function') ||
+      Boolean(val.orchestratorPick && typeof val.orchestratorPick.select === 'function');
+    return hasNormal || hasOrch;
+  }
+
+  function getModelContext() {
+    const roots = [getModelTrigger(), document.querySelector('[data-testid="model-selector-panel"]')].filter(Boolean);
+    for (const rootEl of roots) {
+      const keys = Object.keys(rootEl);
+      const fiberKey = keys.find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+      if (!fiberKey) continue;
+      let fiber = rootEl[fiberKey];
+      for (let depth = 0; fiber && depth < 100; depth += 1) {
+        const val = fiber.memoizedProps && fiber.memoizedProps.value;
+        if (hasUsableModelContext(val)) return val;
+        const altVal = fiber.alternate && fiber.alternate.memoizedProps && fiber.alternate.memoizedProps.value;
+        if (hasUsableModelContext(altVal)) return altVal;
+        fiber = fiber.return;
+      }
     }
     return null;
   }
@@ -599,28 +732,65 @@
     return list;
   }
 
-  function getDomDeclaredTiers(trigger, base, parsedSpec) {
+  function makeFixedOrchestratorFallbackTier(optionObj) {
+    return {
+      key: 'fixed',
+      rank: 3,
+      label: '固定',
+      fullLabel: '固定',
+      rawKey: 'fixed',
+      domText: 'Fixed',
+      triggerSuffix: 'Fixed',
+      option: optionObj || null
+    };
+  }
+
+  function getDomDeclaredTiers(trigger, base, parsedSpec, isOrchDom) {
     const attr = trigger?.dataset?.agEffortTiers;
     if (attr) {
+      if (attr.trim().toLowerCase() === 'fixed') {
+        return [parsedSpec ? Object.assign({}, parsedSpec) : makeFixedOrchestratorFallbackTier(null)];
+      }
       const rawList = attr.split(',').map((s) => s.trim()).filter(Boolean);
       const list = rawList.map((raw, i) => normalizeEffortSpec(raw, '', null, i));
       if (list.length) return list.sort((a, b) => a.rank - b.rank);
     }
     const visibleMenu = getVisibleMenus().find((node) => node.querySelector('[data-testid="model-selector-panel"]'));
-    if (visibleMenu) {
-      const subOptions = Array.from(document.querySelectorAll('[data-testid="model-selector-effort-option"]'));
-      if (subOptions.length) {
-        const mapped = [];
-        const seen = new Set();
-        subOptions.forEach((node, idx) => {
-          const val = node.dataset.effort || node.textContent;
-          const spec = normalizeEffortSpec(val, '', null, idx);
-          if (!seen.has(spec.key)) {
-            seen.add(spec.key);
-            mapped.push(spec);
-          }
-        });
-        if (mapped.length) return mapped.sort((a, b) => a.rank - b.rank);
+    if (visibleMenu || isOrchDom) {
+      if (isOrchDom) {
+        const orchRows = Array.from(document.querySelectorAll('[data-testid="orchestrator-picker-row"]'));
+        const baseSlug = normalizeModelFamilySlug(base);
+        const matchingRow = orchRows.find((r) => baseSlug && normalizeModelFamilySlug(r.textContent || '').includes(baseSlug)) || orchRows[0];
+        const orchEfforts = Array.from((matchingRow || document).querySelectorAll('[data-testid="orchestrator-picker-effort"]'));
+        if (orchEfforts.length) {
+          const mapped = [];
+          const seen = new Set();
+          orchEfforts.forEach((node, idx) => {
+            const val = node.dataset.effort || node.textContent;
+            const spec = normalizeEffortSpec(val, '', null, idx);
+            if (!seen.has(spec.key)) {
+              seen.add(spec.key);
+              mapped.push(spec);
+            }
+          });
+          if (mapped.length) return mapped.sort((a, b) => a.rank - b.rank);
+        }
+      }
+      if (visibleMenu) {
+        const subOptions = Array.from(document.querySelectorAll('[data-testid="model-selector-effort-option"]'));
+        if (subOptions.length) {
+          const mapped = [];
+          const seen = new Set();
+          subOptions.forEach((node, idx) => {
+            const val = node.dataset.effort || node.textContent;
+            const spec = normalizeEffortSpec(val, '', null, idx);
+            if (!seen.has(spec.key)) {
+              seen.add(spec.key);
+              mapped.push(spec);
+            }
+          });
+          if (mapped.length) return mapped.sort((a, b) => a.rank - b.rank);
+        }
       }
     }
     const keys = parsedSpec && parsedSpec.key === 'xhigh'
@@ -632,6 +802,29 @@
     return keys.map((k, idx) => normalizeEffortSpec(k, '', null, idx)).sort((a, b) => a.rank - b.rank);
   }
 
+  function resolvePlannerRef(ref, planners) {
+    if (!ref || ref === 0) return null;
+    if (typeof ref === 'object') {
+      if (Array.isArray(planners)) {
+        const hit = planners.find((p) => optionMatchesSelected(p, ref));
+        if (hit) return hit;
+      }
+      return ref;
+    }
+    if (Array.isArray(planners)) {
+      return planners.find((p) => p && (p.value === ref || p.modelId === ref || p.label === ref)) || null;
+    }
+    return null;
+  }
+
+  function resolveDisplayBaseName(matchedBase, activePlanner, cleanedDomLabel) {
+    const parsedActive = parseModelLabelSuffix((activePlanner && activePlanner.label) || cleanedDomLabel || '');
+    if (parsedActive && parsedActive.base && /^[a-z0-9-]+$/i.test(String(matchedBase || '')) && matchedBase.includes('-')) {
+      return stripOrchestratorPrefix(parsedActive.base);
+    }
+    return stripOrchestratorPrefix(matchedBase) || (parsedActive ? stripOrchestratorPrefix(parsedActive.base) : '');
+  }
+
   function modelBaseFromTrigger() {
     const trigger = getModelTrigger();
     if (!trigger) return null;
@@ -639,55 +832,138 @@
     const domLabel = (aria.split('current:')[1] || trigger.innerText || '').trim();
 
     const ctx = getModelContext();
-    if (ctx && ctx.effortIndex && ctx.selectedModel) {
+    if (ctx && ctx.selectedModel) {
       const sel = ctx.selectedModel;
-      let matchedBase = '';
-      let matchedMap = null;
-      for (const [base, tierMap] of ctx.effortIndex.entries()) {
-        if (!(tierMap && typeof tierMap.entries === 'function')) continue;
-        for (const [, opt] of tierMap.entries()) {
-          if (optionMatchesSelected(opt, sel)) {
-            matchedBase = base;
-            matchedMap = tierMap;
-            break;
+      const isOrch = isOrchestratorModel(sel) || (isOrchestratorModel(domLabel) && !ctx.effortIndex?.has(stripOrchestratorPrefix(domLabel)));
+      if (isOrch) {
+        const planners = Array.isArray(ctx.orchestratorPlanners) ? ctx.orchestratorPlanners : [];
+        const selectedIsPlanner = planners.some((planner) => optionMatchesSelected(planner, sel));
+        const defaultPlanner = (selectedIsPlanner ? sel : null) || resolvePlannerRef(ctx.orchestratorDefaultPlanner, planners) || planners[0] || null;
+        const pickModel = ctx.orchestratorPick ? ctx.orchestratorPick.model : undefined;
+        const activePlanner = (pickModel !== undefined && pickModel !== null && pickModel !== 0
+          ? resolvePlannerRef(pickModel, planners)
+          : null) || defaultPlanner || sel;
+        const cleanedDom = stripOrchestratorPrefix(domLabel);
+        const selectedLabel = sel.label || sel.triggerLabel || cleanedDom;
+        const found = findTierMapForOption(ctx.orchestratorPlannerIndex, activePlanner, planners, selectedLabel) ||
+          (activePlanner ? findTierMapForOption(ctx.effortIndex, activePlanner, planners, selectedLabel) : null);
+
+        if (found && found.tierMap) {
+          const tiers = buildTiersFromMap(found.tierMap);
+          if (tiers.length) {
+            let idx = activePlanner ? tiers.findIndex((t) => optionMatchesSelected(t.option, activePlanner)) : -1;
+            if (idx < 0) {
+              const parsed = parseModelLabelSuffix((activePlanner && activePlanner.label) || cleanedDom);
+              if (parsed) idx = tiers.findIndex((t) => t.key === parsed.spec.key);
+            }
+            if (idx < 0) idx = 0;
+            const current = tiers[idx];
+            const canSelectOrchestrator = typeof ctx.setSelectedModel === 'function' && tiers.some((tier) => tier.option);
+            const fixed = !canSelectOrchestrator || tiers.length <= 1;
+            const displayBase = resolveDisplayBaseName(found.base, activePlanner, cleanedDom) || found.base;
+            return {
+              label: domLabel || (activePlanner && activePlanner.label) || sel.label || '',
+              base: displayBase,
+              familyKey: found.base,
+              orchestratorLabel: sel.label || 'Orchestrator',
+              isOrchestrator: true,
+              orchestratorTunable: !fixed,
+              planner: activePlanner,
+              defaultPlanner,
+              tiers,
+              index: idx,
+              current,
+              effort: current.rawKey,
+              fixed,
+              source: 'fiber',
+              ctx
+            };
           }
         }
-        if (matchedMap) break;
-      }
-      if (!matchedMap) {
-        const parsedSel = parseModelLabelSuffix(sel.label || domLabel);
-        if (parsedSel && ctx.effortIndex.has(parsedSel.base)) {
-          matchedBase = parsedSel.base;
-          matchedMap = ctx.effortIndex.get(parsedSel.base);
-        }
-      }
-      if (matchedMap) {
-        const tiers = buildTiersFromMap(matchedMap);
-        if (!tiers.length) return null;
-        let idx = tiers.findIndex((t) => optionMatchesSelected(t.option, sel));
-        if (idx < 0) {
-          const parsed = parseModelLabelSuffix(sel.label || domLabel);
-          if (parsed) idx = tiers.findIndex((t) => t.key === parsed.spec.key);
-        }
-        if (idx < 0) idx = 0;
-        const current = tiers[idx];
+
+        const parsedFallback = parseModelLabelSuffix((activePlanner && activePlanner.label) || cleanedDom);
+        const fallbackTier = parsedFallback
+          ? Object.assign({}, parsedFallback.spec, { option: activePlanner || null })
+          : makeFixedOrchestratorFallbackTier(activePlanner);
+        const fallbackBase = (parsedFallback && stripOrchestratorPrefix(parsedFallback.base)) ||
+          stripOrchestratorPrefix((activePlanner && activePlanner.label) || cleanedDom) ||
+          sel.label ||
+          'Orchestrator';
         return {
-          label: domLabel || sel.label || '',
-          base: matchedBase,
-          tiers,
-          index: idx,
-          current,
-          effort: current.rawKey,
-          fixed: tiers.length <= 1,
+          label: domLabel || (activePlanner && activePlanner.label) || sel.label || 'Orchestrator',
+          base: fallbackBase,
+          familyKey: fallbackBase,
+          orchestratorLabel: sel.label || 'Orchestrator',
+          isOrchestrator: true,
+          orchestratorTunable: false,
+          planner: activePlanner,
+          defaultPlanner,
+          tiers: [fallbackTier],
+          index: 0,
+          current: fallbackTier,
+          effort: fallbackTier.rawKey,
+          fixed: true,
           source: 'fiber',
           ctx
         };
       }
+
+      if (ctx.effortIndex) {
+        const found = findTierMapForOption(ctx.effortIndex, sel, null, domLabel);
+        if (found && found.tierMap) {
+          const tiers = buildTiersFromMap(found.tierMap);
+          if (!tiers.length) return null;
+          let idx = tiers.findIndex((t) => optionMatchesSelected(t.option, sel));
+          if (idx < 0) {
+            const parsed = parseModelLabelSuffix(sel.label || domLabel);
+            if (parsed) idx = tiers.findIndex((t) => t.key === parsed.spec.key);
+          }
+          if (idx < 0) idx = 0;
+          const current = tiers[idx];
+          return {
+            label: domLabel || sel.label || '',
+            base: found.base,
+            familyKey: found.base,
+            isOrchestrator: false,
+            orchestratorTunable: false,
+            tiers,
+            index: idx,
+            current,
+            effort: current.rawKey,
+            fixed: tiers.length <= 1,
+            source: 'fiber',
+            ctx
+          };
+        }
+      }
     }
 
-    const parsed = parseModelLabelSuffix(domLabel);
-    if (!parsed) return null;
-    const tiers = getDomDeclaredTiers(trigger, parsed.base, parsed.spec);
+    const isOrchDom = isOrchestratorModel(domLabel);
+    const cleanedDomLabel = isOrchDom ? stripOrchestratorPrefix(domLabel) : domLabel;
+    const parsed = parseModelLabelSuffix(cleanedDomLabel) || parseModelLabelSuffix(domLabel);
+    if (!parsed) {
+      if (isOrchDom) {
+        const fixedTier = makeFixedOrchestratorFallbackTier(null);
+        return {
+          label: domLabel || 'Orchestrator',
+          base: cleanedDomLabel || 'Orchestrator',
+          familyKey: cleanedDomLabel || 'Orchestrator',
+          orchestratorLabel: 'Orchestrator',
+          isOrchestrator: true,
+          orchestratorTunable: false,
+          tiers: [fixedTier],
+          index: 0,
+          current: fixedTier,
+          effort: fixedTier.rawKey,
+          fixed: true,
+          source: 'dom',
+          ctx: null
+        };
+      }
+      return null;
+    }
+    const cleanBase = isOrchDom ? stripOrchestratorPrefix(parsed.base) : parsed.base;
+    const tiers = getDomDeclaredTiers(trigger, cleanBase, parsed.spec, isOrchDom);
     if (!tiers.length) return null;
     let idx = tiers.findIndex((t) => t.key === parsed.spec.key);
     if (idx < 0) {
@@ -696,14 +972,19 @@
       idx = tiers.findIndex((t) => t.key === parsed.spec.key);
     }
     const current = tiers[idx];
+    const fixed = tiers.length <= 1 || String(trigger?.dataset?.agEffortTiers || '').trim().toLowerCase() === 'fixed';
     return {
       label: domLabel,
-      base: parsed.base,
+      base: cleanBase || parsed.base,
+      familyKey: cleanBase || parsed.base,
+      orchestratorLabel: isOrchDom ? 'Orchestrator' : '',
+      isOrchestrator: isOrchDom,
+      orchestratorTunable: isOrchDom && !fixed,
       tiers,
       index: idx,
       current,
       effort: current.rawKey,
-      fixed: tiers.length <= 1,
+      fixed,
       source: 'dom',
       ctx: null
     };
@@ -726,13 +1007,59 @@
     }) || null;
   }
 
-  async function applyEffort(levelOrTier, base) {
+  function findOrchestratorEffortButton(submenu, base, tier) {
+    if (!submenu || !tier) return null;
+    const rows = Array.from(submenu.querySelectorAll('[data-testid="orchestrator-picker-row"]'));
+    const baseSlug = normalizeModelFamilySlug(stripOrchestratorPrefix(base));
+    const targetRow = rows.find((r) => baseSlug && normalizeModelFamilySlug(r.textContent || '').includes(baseSlug)) ||
+      rows.find((r) => r.getAttribute('aria-selected') === 'true' || r.getAttribute('data-selected') === 'true' || r.querySelector('[aria-checked="true"], [data-selected="true"]')) ||
+      rows[0] ||
+      submenu;
+    const buttons = Array.from(targetRow.querySelectorAll('[data-testid="orchestrator-picker-effort"]'));
+    const candidates = [tier.key, tier.rawKey, tier.triggerSuffix, tier.domText]
+      .filter(Boolean)
+      .map((v) => String(v).toLowerCase());
+    const byData = buttons.find((btn) => {
+      const attr = String(btn.dataset.effort || '').trim().toLowerCase();
+      return attr && (candidates.includes(attr) || normalizeEffortSpec(attr).key === tier.key);
+    });
+    if (byData) return byData;
+    return buttons.find((btn) => {
+      const txt = (btn.textContent || '').trim();
+      return txt && normalizeEffortSpec(txt).key === tier.key;
+    }) || null;
+  }
+
+  async function applyEffort(levelOrTier, base, info) {
     const targetTier = typeof levelOrTier === 'object' && levelOrTier !== null
       ? levelOrTier
       : normalizeEffortSpec(levelOrTier);
     const ctx = getModelContext();
-    if (ctx && ctx.effortIndex && typeof ctx.setSelectedModel === 'function') {
-      const tierMap = ctx.effortIndex.get(base);
+    const useOrchFiber = Boolean(info && info.isOrchestrator);
+    if (ctx && useOrchFiber && typeof ctx.setSelectedModel === 'function' && targetTier.option) {
+      ctx.setSelectedModel(targetTier.option);
+      return true;
+    }
+    if (ctx && useOrchFiber && ctx.orchestratorPick && typeof ctx.orchestratorPick.select === 'function') {
+      const planners = Array.isArray(ctx.orchestratorPlanners) ? ctx.orchestratorPlanners : [];
+      const found = findTierMapForOption(ctx.orchestratorPlannerIndex, info.planner || { label: base }, planners, base) ||
+        findTierMapForOption(ctx.effortIndex, info.planner || { label: base }, planners, base);
+      if (found && found.tierMap) {
+        const tiers = buildTiersFromMap(found.tierMap);
+        const match = tiers.find((t) => t.key === targetTier.key) ||
+          tiers.reduce((best, t) => (!best || Math.abs(t.rank - targetTier.rank) < Math.abs(best.rank - targetTier.rank) ? t : best), null);
+        if (match && match.option) {
+          const pickVal = match.option.value !== undefined ? match.option.value : match.option;
+          ctx.orchestratorPick.select(pickVal);
+          return true;
+        }
+      }
+    }
+    if (ctx && !useOrchFiber && ctx.effortIndex && typeof ctx.setSelectedModel === 'function') {
+      const found = ctx.effortIndex.has(base)
+        ? { base, tierMap: ctx.effortIndex.get(base) }
+        : findTierMapForOption(ctx.effortIndex, null, null, base);
+      const tierMap = found && found.tierMap;
       if (tierMap) {
         const tiers = buildTiersFromMap(tierMap);
         const match = tiers.find((t) => t.key === targetTier.key) ||
@@ -747,9 +1074,22 @@
     const menu = getVisibleMenus().find((node) => node.querySelector('[data-testid="model-selector-panel"]'));
     if (!menu) return false;
 
-    const row = Array.from(menu.querySelectorAll('[data-testid="model-selector-effort-group"]'))
-      .find((node) => node.dataset.modelBase === base)
-      ?.closest('[role="menuitem"]');
+    let row = null;
+    if (useOrchFiber) {
+      const orchNodes = Array.from(menu.querySelectorAll('[data-testid="model-selector-orchestrator"]'));
+      const orchLabel = String(info?.orchestratorLabel || '').trim().toLowerCase();
+      const chosen = orchNodes.find((n) =>
+        n.getAttribute('aria-checked') === 'true' ||
+        n.getAttribute('data-state') === 'checked' ||
+        n.getAttribute('data-selected') === 'true' ||
+        (orchLabel && String(n.textContent || '').toLowerCase().includes(orchLabel))
+      ) || orchNodes[0];
+      row = chosen ? (chosen.closest('[role="menuitem"]') || chosen) : null;
+    } else {
+      row = Array.from(menu.querySelectorAll('[data-testid="model-selector-effort-group"]'))
+        .find((node) => node.dataset.modelBase === base)
+        ?.closest('[role="menuitem"]');
+    }
     if (!row) return false;
 
     const rect = row.getBoundingClientRect();
@@ -793,18 +1133,25 @@
     }
 
     if (!submenu) {
-      submenu = getVisibleMenus().find((node) => {
-        if (node === menu) return false;
-        return !!findEffortOptionElement(node, targetTier);
-      }) || Array.from(document.querySelectorAll('[role="menu"]')).find((node) => {
-        if (node === menu) return false;
-        return !!node.querySelector('[data-testid="model-selector-effort-option"]');
-      });
+      if (useOrchFiber) {
+        submenu = getVisibleMenus().find((node) => node !== menu && Boolean(node.querySelector('[data-testid="orchestrator-picker-row"]'))) ||
+          Array.from(document.querySelectorAll('[role="menu"]')).find((node) => node !== menu && Boolean(node.querySelector('[data-testid="orchestrator-picker-row"]')));
+      } else {
+        submenu = getVisibleMenus().find((node) => {
+          if (node === menu) return false;
+          return !!findEffortOptionElement(node, targetTier);
+        }) || Array.from(document.querySelectorAll('[role="menu"]')).find((node) => {
+          if (node === menu) return false;
+          return !!node.querySelector('[data-testid="model-selector-effort-option"]');
+        });
+      }
     }
     if (!submenu) return false;
     submenu.classList.add('ag-effort-submenu-hidden');
 
-    const target = findEffortOptionElement(submenu, targetTier);
+    const target = useOrchFiber
+      ? findOrchestratorEffortButton(submenu, info?.base || base, targetTier)
+      : findEffortOptionElement(submenu, targetTier);
     if (!target) return false;
 
     target.click();
@@ -816,7 +1163,7 @@
   }
 
   function markEffortMenu(menu) {
-    if (!menu || menu.querySelector('[data-testid="model-selector-panel"]')) return;
+    if (!menu || menu.querySelector('[data-testid="model-selector-panel"]') || menu.querySelector('[data-testid="orchestrator-picker-row"]')) return;
     const labels = Array.from(menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'))
       .map((item) => (item.textContent || '').trim())
       .filter(Boolean);
@@ -872,10 +1219,10 @@
       event.stopImmediatePropagation();
 
       const current = modelBaseFromTrigger();
-      if (current && current.base === base) return;
+      if (current && !current.isOrchestrator && current.base === base) return;
 
       const desiredTier = current?.current || normalizeEffortSpec('medium');
-      const success = await applyEffort(desiredTier, base);
+      const success = await applyEffort(desiredTier, base, { isOrchestrator: false });
       if (!success) return;
 
       if (current?.source === 'fiber') {
@@ -891,6 +1238,55 @@
     }, true);
   }
 
+  function syncEffortStateAttrs(el, info, indexOverride) {
+    if (!el || !info) return;
+    const count = Math.max(1, info.tiers.length);
+    const max = Math.max(1, count - 1);
+    const idx = indexOverride !== undefined ? Math.max(0, Math.min(max, Number(indexOverride) || 0)) : info.index;
+    const ratio = info.fixed ? 0 : (count <= 1 ? 1 : idx / max);
+    el.setAttribute('data-theme', /claude/i.test(info.base || '') ? 'claude' : 'starlight');
+    if (info.isOrchestrator) el.setAttribute('data-orchestrator', 'true');
+    else el.removeAttribute('data-orchestrator');
+    if (info.isOrchestrator && !info.fixed) el.setAttribute('data-orch-tunable', 'true');
+    else el.removeAttribute('data-orch-tunable');
+    if (info.fixed) el.setAttribute('data-fixed', 'true');
+    else el.removeAttribute('data-fixed');
+    el.setAttribute('data-energy', !info.fixed && idx > 0 ? '1' : '0');
+    if (!info.fixed && count > 1 && idx === max) el.setAttribute('data-max', 'true');
+    else el.removeAttribute('data-max');
+    el.style.setProperty('--ag-energy', String(ratio));
+  }
+
+  function bindPrismPointerGlow(container, thumbSelector) {
+    if (!container || container.__agPrismPointerBound) return;
+    container.__agPrismPointerBound = true;
+    container.addEventListener('pointermove', (event) => {
+      const host = container.closest('[data-orchestrator="true"]') || container;
+      if (host.getAttribute('data-orchestrator') !== 'true') return;
+      const rect = container.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const px = Math.round(event.clientX - rect.left);
+      const py = Math.round(event.clientY - rect.top);
+      container.style.setProperty('--orch-px', px + 'px');
+      container.style.setProperty('--orch-py', py + 'px');
+      const thumb = thumbSelector ? container.querySelector(thumbSelector) : null;
+      if (thumb) {
+        const tRect = thumb.getBoundingClientRect();
+        thumb.style.setProperty('--knob-px', Math.round(event.clientX - tRect.left) + 'px');
+        thumb.style.setProperty('--knob-py', Math.round(event.clientY - tRect.top) + 'px');
+      }
+    }, { passive: true });
+    container.addEventListener('pointerleave', () => {
+      container.style.setProperty('--orch-px', '50%');
+      container.style.setProperty('--orch-py', '50%');
+      const thumb = thumbSelector ? container.querySelector(thumbSelector) : null;
+      if (thumb) {
+        thumb.style.setProperty('--knob-px', '50%');
+        thumb.style.setProperty('--knob-py', '50%');
+      }
+    });
+  }
+
   function modelEffortCardMarkup(info) {
     const tiers = info.tiers;
     const max = Math.max(1, tiers.length - 1);
@@ -902,15 +1298,20 @@
       '<span data-index="' + idx + '"' + (idx === info.index ? ' class="is-active"' : '') + '>' + escapeHtml(tier.label) + '</span>'
     ).join('');
     const tierBadge = info.fixed ? '固定档位' : (tiers.length + ' 档自适应');
+    const orchChip = info.isOrchestrator ? '<span class="ag-effort-orch-chip">ORCH</span>' : '';
+    const modelLine = info.isOrchestrator
+      ? ((info.orchestratorLabel || 'Orchestrator') + ' · ' + info.base)
+      : info.base;
     if (info.fixed) {
       return [
         '<div class="ag-effort-top">',
         '<span class="ag-effort-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-80 360-280h240L480-80Zm0-240L240-680h480L480-320Zm0-360L120-920h720L480-680Z"></path></svg></span>',
         '<span class="ag-effort-title">思考强度</span>',
         '<span class="ag-effort-tier-badge">' + tierBadge + '</span>',
+        orchChip,
         '<strong class="ag-effort-value">' + escapeHtml(info.current.fullLabel) + '</strong>',
         '</div>',
-        '<div class="ag-effort-model">' + escapeHtml(info.base) + '</div>'
+        '<div class="ag-effort-model">' + escapeHtml(modelLine) + '</div>'
       ].join('');
     }
     return [
@@ -918,10 +1319,13 @@
       '<span class="ag-effort-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-80 360-280h240L480-80Zm0-240L240-680h480L480-320Zm0-360L120-920h720L480-680Z"></path></svg></span>',
       '<span class="ag-effort-title">思考强度</span>',
       '<span class="ag-effort-tier-badge">' + tierBadge + '</span>',
+      orchChip,
       '<strong class="ag-effort-value">' + escapeHtml(info.current.fullLabel) + '</strong>',
       '</div>',
-      '<div class="ag-effort-model">' + escapeHtml(info.base) + '</div>',
+      '<div class="ag-effort-model">' + escapeHtml(modelLine) + '</div>',
       '<div class="ag-effort-control" style="--ag-effort-fill:' + fillPct + '%">',
+      '<div class="ag-effort-prism-fill" aria-hidden="true">' + EFFORT_STARS_HTML + '</div>',
+      '<div class="ag-effort-prism-knob" aria-hidden="true">' + EFFORT_ORBIT_HTML + '<span class="ag-effort-thumb-notch" aria-hidden="true"></span></div>',
       '<input type="range" min="0" max="' + max + '" step="0.01" value="' + info.index + '" aria-label="思考强度">',
       '<div class="ag-effort-ticks">' + ticksHtml + '</div>',
       '</div>',
@@ -931,13 +1335,20 @@
 
   function syncModelEffortPanel(panel, info) {
     if (!panel || !info) return;
-    const sig = info.base + '|' + info.tiers.map((t) => t.key).join(',');
+    const sig = (info.isOrchestrator ? 'orch:' : '') + info.base + '|' + (info.fixed ? 'fixed:' : '') + info.tiers.map((t) => t.key).join(',');
     panel.__agEffortInfo = info;
+    syncEffortStateAttrs(panel, info);
     if (panel.dataset.tierSig !== sig) {
       panel.dataset.tierSig = sig;
       panel.innerHTML = modelEffortCardMarkup(info);
       bindModelEffortCardControls(panel);
       return;
+    }
+    const modelNode = panel.querySelector('.ag-effort-model');
+    if (modelNode) {
+      modelNode.textContent = info.isOrchestrator
+        ? ((info.orchestratorLabel || 'Orchestrator') + ' · ' + info.base)
+        : info.base;
     }
     const valNode = panel.querySelector('.ag-effort-value');
     if (valNode) valNode.textContent = info.current.fullLabel;
@@ -963,6 +1374,8 @@
     const control = panel.querySelector('.ag-effort-control');
     if (!range || !control) return;
 
+    bindPrismPointerGlow(control, '.ag-effort-prism-knob');
+
     const update = () => {
       const liveInfo = panel.__agEffortInfo;
       if (!liveInfo || liveInfo.fixed) return;
@@ -970,7 +1383,13 @@
       const pos = Math.max(0, Math.min(1, Number(range.value) / max || 0));
       const index = Math.max(0, Math.min(max, Math.round(pos * max)));
       const tier = liveInfo.tiers[index];
-      if (valueNode && tier) valueNode.textContent = tier.fullLabel;
+      if (valueNode && tier) {
+        valueNode.textContent = tier.fullLabel;
+        valueNode.classList.remove('is-glowing');
+        void valueNode.offsetWidth;
+        valueNode.classList.add('is-glowing');
+      }
+      syncEffortStateAttrs(panel, liveInfo, index);
       control.style.setProperty('--ag-effort-fill', (pos * 100) + '%');
       panel.querySelectorAll('.ag-effort-ticks i').forEach((node, idx) => {
         if (idx <= index) node.setAttribute('data-reached', 'true');
@@ -1451,6 +1870,23 @@
   const SIDEBAR_GEOM_MS = 500;
   const SIDEBAR_GEOM_SAFE_MS = 2500;
 
+  function getSidebarDrawerNodes() {
+    const settings = document.querySelector('[data-testid="settings-button"]');
+    const root = settings
+      ? settings.closest('.bg-sidebar')
+      : [...document.querySelectorAll('.bg-sidebar')].find((node) => node.querySelector('[data-testid="settings-button"]'));
+    const innerPane = root?.parentElement?.parentElement || null;
+    const maybeOuter = innerPane?.parentElement || null;
+    let outerSlot = innerPane;
+    if (maybeOuter && maybeOuter !== document.body && maybeOuter !== document.documentElement) {
+      const cs = getComputedStyle(maybeOuter);
+      if (cs.position === 'relative' && (cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowX === 'clip')) {
+        outerSlot = maybeOuter;
+      }
+    }
+    return { root, innerPane, outerSlot };
+  }
+
   function updateSidebarHandle(force) {
     const handle = document.getElementById('ag-sidebar-handle');
     if (!handle) return;
@@ -1459,10 +1895,8 @@
     const mayRefresh = !sidebarGeom || now - sidebarGeom.at > SIDEBAR_GEOM_MS;
     const mustRefresh = !sidebarGeom || sidebarGeom.widthKey !== widthKey || now - sidebarGeom.at > SIDEBAR_GEOM_SAFE_MS;
     if (force === true || (mayRefresh && mustRefresh)) {
-      const settings = document.querySelector('[data-testid="settings-button"]');
-      const sidebar = settings ? settings.closest('.bg-sidebar') : null;
-      const wrapper = sidebar?.parentElement?.parentElement || null;
-      const rect = wrapper ? wrapper.getBoundingClientRect() : null;
+      const { outerSlot } = getSidebarDrawerNodes();
+      const rect = outerSlot ? outerSlot.getBoundingClientRect() : null;
       sidebarGeom = { at: now, widthKey, right: rect ? rect.right : 360, wide: !!rect && rect.width > 80 };
     }
     if (typeof window.__agSidebarCollapsedState !== 'boolean') {
@@ -1482,42 +1916,99 @@
 
   function ensureSidebarHandle() {
     let handle = document.getElementById('ag-sidebar-handle');
+    let glideRaf = 0;
+    let settleTimer = 0;
+    const stopGlide = () => {
+      if (glideRaf) {
+        cancelAnimationFrame(glideRaf);
+        glideRaf = 0;
+      }
+      if (settleTimer) {
+        lifecycle.clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+    };
+    if (handle && handle.dataset.agHandleVer !== UI_VERSION) {
+      handle.remove();
+      handle = null;
+      window.__agSidebarHandleBound = false;
+    }
     if (!handle) {
       handle = make('button', '');
       handle.id = 'ag-sidebar-handle';
       handle.type = 'button';
+      handle.dataset.agHandleVer = UI_VERSION;
       handle.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor"><path d="M560-240 320-480l240-240 56 56-184 184 184 184-56 56Z"></path></svg>';
       document.body.appendChild(handle);
-      handle.addEventListener('click', (event) => {
+    }
+    if (!window.__agSidebarHandleBound) {
+      window.__agSidebarHandleBound = true;
+      lifecycle.onDispose(stopGlide);
+      lifecycle.addListener(handle, 'click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const root = [...document.querySelectorAll('.bg-sidebar')].find((node) => node.querySelector('[data-testid="settings-button"]'));
-        const wrapper = root?.parentElement?.parentElement;
-        if (!wrapper) return;
+        const { root, innerPane, outerSlot } = getSidebarDrawerNodes();
+        if (!outerSlot) return;
 
+        const reduceMotion = typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (typeof window.__agSidebarCollapsedState !== 'boolean') {
-          window.__agSidebarCollapsedState = wrapper.getBoundingClientRect().width < 80;
+          window.__agSidebarCollapsedState = outerSlot.getBoundingClientRect().width < 80;
         }
-        const collapsed = window.__agSidebarCollapsedState;
-        const width = collapsed
-          ? Math.min(Number(window.__agSidebarExpandedWidth) || 360, 456)
-          : Math.round(wrapper.getBoundingClientRect().width);
-        if (!collapsed) window.__agSidebarExpandedWidth = width;
-        window.__agSidebarCollapsedState = !collapsed;
+        const wasCollapsed = window.__agSidebarCollapsedState;
+        const measured = Math.round(outerSlot.getBoundingClientRect().width);
+        const expandedWidth = wasCollapsed
+          ? Math.max(240, Math.min(Number(window.__agSidebarExpandedWidth) || 360, 456))
+          : Math.max(240, Math.min(measured || 360, 456));
+        if (!wasCollapsed && measured >= 120) window.__agSidebarExpandedWidth = expandedWidth;
+        const willCollapse = !wasCollapsed;
+        window.__agSidebarCollapsedState = willCollapse;
 
-        wrapper.style.setProperty('transition', 'width 460ms cubic-bezier(0.22, 1, 0.36, 1)', 'important');
-        wrapper.style.setProperty('min-width', '0px', 'important');
-        wrapper.style.setProperty('width', collapsed ? width + 'px' : '0px', 'important');
-        handle.classList.toggle('is-collapsed', !collapsed);
+        stopGlide();
+        const duration = reduceMotion ? 0 : 340;
+        // 锁定内层面板自然宽度，收起/展开时只滑动外层槽位宽度与内层透明度/位移，绝不挤压文字换行
+        if (innerPane && innerPane !== outerSlot) {
+          innerPane.style.setProperty('width', expandedWidth + 'px', 'important');
+        }
+        outerSlot.style.setProperty('overflow', 'hidden', 'important');
+        outerSlot.style.setProperty('min-width', '0px', 'important');
+        outerSlot.style.setProperty(
+          'transition',
+          duration ? 'width ' + duration + 'ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+          'important'
+        );
+        if (willCollapse) {
+          outerSlot.style.setProperty('width', expandedWidth + 'px', 'important');
+          void outerSlot.offsetWidth;
+          outerSlot.style.setProperty('width', '0px', 'important');
+          root?.classList.add('ag-sidebar-collapsed');
+        } else {
+          outerSlot.style.setProperty('width', '0px', 'important');
+          void outerSlot.offsetWidth;
+          outerSlot.style.setProperty('width', expandedWidth + 'px', 'important');
+          root?.classList.remove('ag-sidebar-collapsed');
+        }
+        handle.classList.toggle('is-collapsed', willCollapse);
 
         const started = performance.now();
-        const timer = lifecycle.setInterval(() => {
+        const tickHandle = () => {
           updateSidebarHandle(true);
-          if (performance.now() - started > 560) {
-            lifecycle.clearInterval(timer);
+          if (performance.now() - started < duration + 50 && !lifecycle.disposed) {
+            glideRaf = requestAnimationFrame(tickHandle);
+          } else {
+            glideRaf = 0;
             updateSidebarHandle(true);
           }
-        }, 16);
+        };
+        glideRaf = requestAnimationFrame(tickHandle);
+
+        settleTimer = lifecycle.setTimeout(() => {
+          settleTimer = 0;
+          if (!window.__agSidebarCollapsedState && innerPane && innerPane !== outerSlot) {
+            innerPane.style.removeProperty('width');
+          }
+          updateSidebarHandle(true);
+        }, duration + 60);
       });
     }
     updateSidebarHandle();
@@ -3409,27 +3900,95 @@
     return raw.split(' - ')[0].trim() || 'Antigravity Conversation';
   }
 
-  function articleText(article) {
-    if (!article) return '';
-    const clone = article.cloneNode(true);
-    clone.querySelectorAll('button, [role="button"], svg, style, script, noscript, [data-testid="worked-for-collapsible"]').forEach((node) => node.remove());
-    return (clone.innerText || '')
+  function cleanConversationText(text) {
+    return String(text || '')
       .replace(/\r/g, '')
+      .replace(/^\s*(You said|Agent said)\s*/i, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
 
-  function conversationArticles(upTo) {
-    const all = Array.from(document.querySelectorAll('[role="article"]'))
-      .filter((article) => /User message|Agent response/.test(article.getAttribute('aria-label') || ''));
-    if (!upTo) return all;
-    const index = all.indexOf(upTo);
-    return index >= 0 ? all.slice(0, index + 1) : all;
+  function articleText(article) {
+    if (!article) return '';
+    const clone = article.cloneNode(true);
+    clone.querySelectorAll('button, [role="button"], svg, style, script, noscript, [data-testid="worked-for-collapsible"]').forEach((node) => node.remove());
+    return cleanConversationText(clone.innerText || clone.textContent || '');
+  }
+
+  // Antigravity 2.34 起消息容器改为 data-testid="user-message"/"agent-response"，
+  // 旧的 [role="article"] 不再存在；两套结构都要兼容。
+  function conversationMessageNodes() {
+    const legacy = Array.from(document.querySelectorAll('[role="article"]'))
+      .filter((node) => /User message|Agent response/.test(node.getAttribute('aria-label') || ''));
+    if (legacy.length) {
+      return legacy.map((node) => ({
+        node,
+        role: node.getAttribute('aria-label') === 'User message' ? 'user' : 'agent'
+      }));
+    }
+    const scope = document.querySelector('[data-testid="conversation-view"]') || document;
+    const all = Array.from(scope.querySelectorAll('[data-testid="user-message"], [data-testid="agent-response"]'));
+    const visible = all.filter((node) => node.getClientRects().length > 0);
+    return (visible.length ? visible : all).map((node) => ({
+      node,
+      role: node.getAttribute('data-testid') === 'user-message' ? 'user' : 'agent'
+    }));
+  }
+
+  function hasConversationMessages() {
+    return conversationMessageNodes().length > 0;
+  }
+
+  function messageNodeFor(element) {
+    if (!element) return null;
+    const legacy = element.closest?.('[role="article"]');
+    if (legacy) return legacy;
+    let found = null;
+    conversationMessageNodes().forEach((entry) => {
+      if (entry.node === element || entry.node.contains(element)) {
+        found = entry.node;
+        return;
+      }
+      const position = entry.node.compareDocumentPosition(element);
+      if (position & Node.DOCUMENT_POSITION_FOLLOWING) found = entry.node;
+    });
+    return found;
+  }
+
+  function conversationEntries(upTo) {
+    const entries = conversationMessageNodes();
+    if (!upTo) return entries;
+    const index = entries.findIndex((entry) => entry.node === upTo || entry.node.contains(upTo));
+    return index >= 0 ? entries.slice(0, index + 1) : entries;
+  }
+
+  function messageText(entry) {
+    if (!entry || !entry.node) return '';
+    if (entry.role === 'user') {
+      const content = entry.node.querySelector('[data-testid="user-message-content"]');
+      if (content) return cleanConversationText(content.innerText || content.textContent || '');
+      return cleanConversationText(entry.node.innerText || entry.node.textContent || '');
+    }
+    if (entry.node.getAttribute('aria-label') === 'Agent response') {
+      return articleText(entry.node);
+    }
+    const bodies = Array.from(entry.node.querySelectorAll('div.text-base.leading-relaxed.select-text'))
+      .filter((body) => !body.closest('[data-testid="worked-for-collapsible"], [data-testid="turn-cards-container"]'));
+    if (bodies.length) {
+      const text = bodies
+        .map((body) => (body.innerText || body.textContent || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+      if (text) return cleanConversationText(text);
+    }
+    const clone = entry.node.cloneNode(true);
+    clone.querySelectorAll('button, [role="button"], svg, style, script, noscript, h5, h6, [data-testid="worked-for-collapsible"], [data-testid="turn-cards-container"], [data-testid="user-message-actions"], [data-testid="user-message-media-scroll"]').forEach((node) => node.remove());
+    return cleanConversationText(clone.innerText || clone.textContent || '');
   }
 
   function buildConversationMarkdown(upTo, forBranch) {
     const title = conversationTitle();
-    const articles = conversationArticles(upTo);
+    const entries = conversationEntries(upTo);
     const lines = [];
     lines.push('# ' + title);
     lines.push('');
@@ -3437,11 +3996,12 @@
     lines.push('');
     lines.push('---');
     lines.push('');
-    articles.forEach((article) => {
-      const isUser = article.getAttribute('aria-label') === 'User message';
-      const text = articleText(article);
+    let count = 0;
+    entries.forEach((entry) => {
+      const text = messageText(entry);
       if (!text) return;
-      lines.push('## ' + (isUser ? '用户' : 'Antigravity'));
+      count += 1;
+      lines.push('## ' + (entry.role === 'user' ? '用户' : 'Antigravity'));
       lines.push('');
       lines.push(text);
       lines.push('');
@@ -3454,7 +4014,7 @@
     return {
       title,
       markdown: lines.join('\n'),
-      count: articles.length
+      count
     };
   }
 
@@ -3471,20 +4031,49 @@
     showToast.timer = window.setTimeout(() => toast.classList.remove('is-visible'), 2200);
   }
 
-  function downloadConversation(article) {
+  async function downloadConversation(article) {
     const data = buildConversationMarkdown(article, false);
+    if (!data.count || !String(data.markdown || '').trim()) {
+      showToast('没有可导出的对话内容');
+      return;
+    }
     const safeTitle = data.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
     const date = new Date().toISOString().slice(0, 10);
+    const filename = date + '-' + safeTitle + '.md';
+    // Antigravity 2.34 会拦截页面里的 <a download> 触发下载（不走原生另存为），
+    // 这里改用 File System Access API 直接弹系统保存框并写入文件。
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: 'Markdown 文档', accept: { 'text/markdown': ['.md'] } }]
+        });
+        const writable = await handle.createWritable();
+        await writable.write(new Blob([data.markdown], { type: 'text/markdown;charset=utf-8' }));
+        await writable.close();
+        showToast('已保存：' + handle.name);
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') {
+          showToast('已取消保存');
+          return;
+        }
+        if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) {
+          showToast('保存窗口未打开，请重新点击一次下载按钮');
+          return;
+        }
+      }
+    }
     const blob = new Blob([data.markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = date + '-' + safeTitle + '.md';
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('对话文档已导出');
+    showToast('已触发下载：' + filename);
   }
 
   async function attachSnapshotFile(snapshot) {
@@ -3742,14 +4331,14 @@
         if (download) {
           event.preventDefault();
           event.stopPropagation();
-          downloadConversation(download.closest('[role="article"]'));
+          downloadConversation(messageNodeFor(download));
           return;
         }
         const branch = event.target.closest?.('.ag-branch-conversation');
         if (branch) {
           event.preventDefault();
           event.stopPropagation();
-          branchConversation(branch.closest('[role="article"]'));
+          branchConversation(messageNodeFor(branch));
         }
       }, true);
     }
@@ -3848,6 +4437,7 @@
 
   function attachConversationDownloadItem(attempt) {
     const menu = [...document.querySelectorAll('[role="menu"]')].find((node) => {
+      if (node.id === 'ag-context-menu') return false;
       const rect = node.getBoundingClientRect();
       return rect.width > 100 && rect.height > 30 && /Rename|Pin|Copy|Split|重命名|置顶|复制|拆分/.test(node.innerText);
     });
@@ -3879,7 +4469,8 @@
         return;
       }
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      if (!document.querySelector('[role="article"]')) {
+      let navigated = false;
+      if (!hasConversationMessages()) {
         const row = document.querySelector('[data-testid="conversation-row-sidebar"][data-cascade-id="' + target.id + '"]');
         const link = row?.querySelector('a[href^="/c/"]');
         if (!link) {
@@ -3887,13 +4478,18 @@
           return;
         }
         link.click();
+        navigated = true;
         for (let i = 0; i < 30; i += 1) {
           await new Promise((resolve) => setTimeout(resolve, 120));
-          if (document.querySelector('[role="article"]')) break;
+          if (hasConversationMessages()) break;
         }
       }
-      if (!document.querySelector('[role="article"]')) {
+      if (!hasConversationMessages()) {
         showToast('当前对话尚未加载，无法导出');
+        return;
+      }
+      if (navigated) {
+        showToast('对话已打开，请再次点击下载按钮');
         return;
       }
       downloadConversation(null);
@@ -3932,20 +4528,26 @@
       const row = button.closest('[data-testid="conversation-row-sidebar"]');
       if (!row) return;
       const selected = row.getAttribute('data-selected') === 'true';
-      if (!selected || !document.querySelector('[role="article"]')) {
+      let navigated = false;
+      if (!selected || !hasConversationMessages()) {
         const link = row.querySelector('a[href^="/c/"]');
         if (!link) {
           showToast('无法打开当前对话');
           return;
         }
         link.click();
+        navigated = true;
         for (let i = 0; i < 30; i += 1) {
           await new Promise((resolve) => setTimeout(resolve, 120));
-          if (document.querySelector('[role="article"]')) break;
+          if (hasConversationMessages()) break;
         }
       }
-      if (!document.querySelector('[role="article"]')) {
+      if (!hasConversationMessages()) {
         showToast('当前对话尚未加载，无法导出');
+        return;
+      }
+      if (navigated) {
+        showToast('对话已打开，请再次点击下载按钮');
         return;
       }
       downloadConversation(null);
@@ -3960,10 +4562,23 @@
     'Unpin': '取消置顶',
     'Mark Unread': '标为未读',
     'Mark Read': '标为已读',
+    'Mark as Unread': '标为未读',
+    'Mark as Read': '标为已读',
     'Copy': '复制',
+    'Copy Title': '复制标题',
+    'Copy Conversation ID': '复制对话 ID',
+    'Copy Link': '复制链接',
+    'Copy Link Address': '复制链接地址',
+    'Copy Conversation Markdown': '复制对话 Markdown',
     'Split': '拆分',
+    'Split Right': '向右拆分',
+    'Split Down': '向下拆分',
     'Archive': '归档',
+    'Unarchive': '取消归档',
     'Delete': '删除',
+    'Cut': '剪切',
+    'Paste': '粘贴',
+    'Select All': '全选',
     'Copy Project Name': '复制项目名称',
     'Project Settings': '项目设置',
     'Show in File Explorer': '在资源管理器中显示',
@@ -3971,21 +4586,549 @@
   };
 
   function translateMenuLabels(menu) {
+    if (!menu || !menu.isConnected) return;
     const cfg = window.__AG_CONFIG || {};
     const wantZh = String(cfg.language || 'zh-CN').toLowerCase() !== 'en' && cfg.deepI18n !== false;
-    menu.querySelectorAll('[role="menuitem"]').forEach((item) => {
-      item.childNodes.forEach((node) => {
-        if (node.nodeType !== 3) return;
-        if (node.__agMenuOrig === undefined) node.__agMenuOrig = node.textContent;
-        if (!wantZh) {
-          if (node.textContent !== node.__agMenuOrig) node.textContent = node.__agMenuOrig;
-          return;
-        }
-        const raw = String(node.__agMenuOrig || '').trim();
-        const hit = AG_MENU_LABELS[raw];
-        if (hit) node.textContent = node.__agMenuOrig.replace(raw, hit);
+    const walker = document.createTreeWalker(menu, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('svg, style, script, kbd, .ag-ctx-kbd')) continue;
+      if (node.__agMenuOrig === undefined) node.__agMenuOrig = node.textContent;
+      if (!wantZh) {
+        if (node.textContent !== node.__agMenuOrig) node.textContent = node.__agMenuOrig;
+        continue;
+      }
+      const orig = String(node.__agMenuOrig || '');
+      const raw = orig.replace(/[\s\u00a0]+/g, ' ').trim();
+      if (!raw) continue;
+      const hit = AG_MENU_LABELS[raw] || (window.__agI18n && typeof window.__agI18n.translate === 'function' ? window.__agI18n.translate(raw, 'zh-CN') : null);
+      if (hit && hit !== raw) {
+        const nextVal = orig.replace(orig.trim(), hit);
+        if (node.textContent !== nextVal) node.textContent = nextVal;
+      }
+    }
+  }
+
+  let agContextMenuEl = null;
+
+  function closeUnifiedContextMenu() {
+    if (!agContextMenuEl) {
+      document.getElementById('ag-context-menu')?.remove();
+      return;
+    }
+    agContextMenuEl.remove();
+    agContextMenuEl = null;
+  }
+
+  function positionMenuAtPoint(el, x, y, setOrigin) {
+    if (!el) return;
+    const margin = 8;
+    const rect = el.getBoundingClientRect();
+    const width = Math.max(rect.width || 180, 120);
+    const height = Math.max(rect.height || 80, 40);
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    let left = x;
+    let top = y;
+    let originX = 'left';
+    let originY = 'top';
+    if (left + width + margin > vw) {
+      left = Math.max(margin, x - width);
+      originX = 'right';
+    }
+    if (top + height + margin > vh) {
+      top = Math.max(margin, y - height);
+      originY = 'bottom';
+    }
+    left = Math.max(margin, Math.min(vw - width - margin, left));
+    top = Math.max(margin, Math.min(vh - height - margin, top));
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+    if (setOrigin) el.style.transformOrigin = originY + ' ' + originX;
+  }
+
+  function openUnifiedContextMenu(x, y, items, hintText) {
+    closeUnifiedContextMenu();
+    if (!Array.isArray(items) || !items.length) return;
+    const menu = document.createElement('div');
+    menu.id = 'ag-context-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', '星夜右键菜单');
+
+    items.forEach((entry) => {
+      if (!entry) return;
+      if (entry.type === 'separator') {
+        const sep = document.createElement('div');
+        sep.className = 'ag-ctx-sep';
+        sep.setAttribute('role', 'separator');
+        menu.appendChild(sep);
+        return;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-ctx-item' + (entry.danger ? ' is-danger' : '');
+      btn.setAttribute('role', 'menuitem');
+      if (entry.id) btn.dataset.ctxId = entry.id;
+      if (entry.disabled) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+      }
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'ag-ctx-label';
+      labelSpan.textContent = entry.label || '';
+      btn.appendChild(labelSpan);
+      if (entry.shortcut) {
+        const kbd = document.createElement('span');
+        kbd.className = 'ag-ctx-kbd';
+        kbd.textContent = entry.shortcut;
+        btn.appendChild(kbd);
+      }
+      btn.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
       });
+      btn.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (entry.disabled) return;
+        closeUnifiedContextMenu();
+        if (typeof entry.action === 'function') {
+          try { await entry.action(); } catch (err) {}
+        }
+      });
+      menu.appendChild(btn);
     });
+
+    if (hintText) {
+      const sep = document.createElement('div');
+      sep.className = 'ag-ctx-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+      const hint = document.createElement('div');
+      hint.className = 'ag-ctx-hint';
+      hint.textContent = hintText;
+      menu.appendChild(hint);
+    }
+
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
+    document.body.appendChild(menu);
+    agContextMenuEl = menu;
+    positionMenuAtPoint(menu, x, y, true);
+    requestAnimationFrame(() => {
+      if (agContextMenuEl === menu) menu.classList.add('is-open');
+    });
+  }
+
+  function setNativeInputValue(inputEl, nextValue, caretPos) {
+    const proto = inputEl instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(inputEl, nextValue);
+    else inputEl.value = nextValue;
+    if (typeof caretPos === 'number' && typeof inputEl.setSelectionRange === 'function') {
+      try { inputEl.setSelectionRange(caretPos, caretPos); } catch (err) {}
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function buildEditorContextItems(editor) {
+    const isField = editor instanceof HTMLInputElement || editor instanceof HTMLTextAreaElement;
+    let hasSelection = false;
+    let selectedText = '';
+    let savedRange = null;
+    let selStart = 0;
+    let selEnd = 0;
+
+    if (isField) {
+      selStart = Number(editor.selectionStart) || 0;
+      selEnd = Number(editor.selectionEnd) || 0;
+      hasSelection = selEnd > selStart;
+      selectedText = hasSelection ? String(editor.value || '').slice(selStart, selEnd) : '';
+    } else {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (editor.contains(range.commonAncestorContainer)) {
+          savedRange = range.cloneRange();
+          selectedText = sel.toString();
+          hasSelection = !sel.isCollapsed && selectedText.length > 0;
+        }
+      }
+    }
+
+    const restoreFocusAndSelection = () => {
+      try { editor.focus({ preventScroll: true }); } catch (err) { try { editor.focus(); } catch (_) {} }
+      if (isField) {
+        try { editor.setSelectionRange(selStart, selEnd); } catch (err) {}
+      } else if (savedRange) {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(savedRange);
+        }
+      }
+    };
+
+    const insertEditorText = (clipText) => {
+      const str = String(clipText || '');
+      if (isField) {
+        const cur = String(editor.value || '');
+        const start = Math.max(0, Math.min(cur.length, selStart));
+        const end = Math.max(start, Math.min(cur.length, selEnd));
+        const nextVal = cur.slice(0, start) + str + cur.slice(end);
+        setNativeInputValue(editor, nextVal, start + str.length);
+        return;
+      }
+      restoreFocusAndSelection();
+      let ok = false;
+      try { ok = document.execCommand('insertText', false, str); } catch (err) {}
+      if (!ok) {
+        try {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', str);
+          editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+          ok = true;
+        } catch (err) {}
+      }
+      if (!ok) {
+        editor.textContent = String(editor.textContent || '') + str;
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: str }));
+      }
+    };
+
+    const clearEditor = () => {
+      if (isField) {
+        editor.focus();
+        setNativeInputValue(editor, '', 0);
+        return;
+      }
+      editor.focus();
+      try {
+        if (editor.__lexicalEditor && typeof editor.__lexicalEditor.update === 'function') {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          if (document.execCommand('delete')) return;
+        }
+      } catch (err) {}
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      let cleared = false;
+      try { cleared = document.execCommand('delete'); } catch (err) {}
+      if (!cleared) {
+        editor.textContent = '';
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+      }
+    };
+
+    const hasContent = isField
+      ? String(editor.value || '').length > 0
+      : String(editor.textContent || '').trim().length > 0;
+
+    return [
+      {
+        id: 'cut',
+        label: '剪切',
+        shortcut: 'Ctrl+X',
+        disabled: !hasSelection,
+        action: async () => {
+          if (!hasSelection) return;
+          await copyText(selectedText);
+          if (isField) {
+            const cur = String(editor.value || '');
+            const nextVal = cur.slice(0, selStart) + cur.slice(selEnd);
+            editor.focus();
+            setNativeInputValue(editor, nextVal, selStart);
+          } else {
+            restoreFocusAndSelection();
+            let done = false;
+            try { done = document.execCommand('delete'); } catch (err) {}
+            if (!done && savedRange) {
+              savedRange.deleteContents();
+              editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteByCut', data: null }));
+            }
+          }
+        }
+      },
+      {
+        id: 'copy',
+        label: '复制',
+        shortcut: 'Ctrl+C',
+        disabled: !hasSelection,
+        action: async () => {
+          if (!hasSelection) return;
+          const ok = await copyText(selectedText);
+          if (ok) showToast('已复制到剪贴板');
+        }
+      },
+      {
+        id: 'paste',
+        label: '粘贴',
+        shortcut: 'Ctrl+V',
+        action: async () => {
+          let text = '';
+          try {
+            if (navigator.clipboard?.readText) text = await navigator.clipboard.readText();
+          } catch (err) {
+            showToast('无法读取剪贴板，请使用 Ctrl+V');
+            return;
+          }
+          if (text) insertEditorText(text);
+        }
+      },
+      {
+        id: 'select-all',
+        label: '全选',
+        shortcut: 'Ctrl+A',
+        disabled: !hasContent,
+        action: () => {
+          editor.focus();
+          if (isField) {
+            try { editor.select(); } catch (err) {}
+          } else {
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(editor);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          }
+        }
+      },
+      { type: 'separator' },
+      {
+        id: 'clear',
+        label: '清空输入框',
+        danger: true,
+        disabled: !hasContent,
+        action: () => {
+          clearEditor();
+          showToast('已清空输入框');
+        }
+      }
+    ];
+  }
+
+  function positionOfficialDomMenu(menu, x, y) {
+    if (!menu || !menu.isConnected) return;
+    const wrapper = menu.closest('[data-radix-popper-content-wrapper]') || menu;
+    const rect = menu.getBoundingClientRect();
+    const width = Math.max(rect.width || 200, 140);
+    const height = Math.max(rect.height || 180, 60);
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const margin = 8;
+    const left = Math.max(margin, Math.min(vw - width - margin, x + width + margin > vw ? x - width : x));
+    const top = Math.max(margin, Math.min(vh - height - margin, y + height + margin > vh ? y - height : y));
+    wrapper.style.position = 'fixed';
+    wrapper.style.left = Math.round(left) + 'px';
+    wrapper.style.top = Math.round(top) + 'px';
+    wrapper.style.transform = 'none';
+    wrapper.style.zIndex = '9950';
+  }
+
+  async function openSidebarRowContextMenu(row, clientX, clientY) {
+    const title = (row.querySelector('span')?.textContent || row.innerText || '').trim().split('\n')[0].trim();
+    const cascadeId = row.getAttribute('data-cascade-id') || '';
+    const link = row.querySelector('a[href^="/c/"]');
+    const href = link?.getAttribute('href') || (cascadeId ? '/c/' + encodeURIComponent(cascadeId) : '');
+    window.__agConversationDownloadTarget = { id: cascadeId, title, href };
+
+    const kebab = row.querySelector('button[data-testid="conversation-kebab"]');
+    if (kebab) {
+      const existingMenus = new Set(getVisibleMenus());
+      const findNewMenu = () => {
+        const visible = getVisibleMenus().filter((m) => !existingMenus.has(m));
+        return visible.length ? visible[visible.length - 1] : null;
+      };
+      try {
+        kebab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      } catch (err) {}
+      await new Promise((resolve) => setTimeout(resolve, 24));
+      let openedMenu = findNewMenu();
+      if (!openedMenu) {
+        try { kebab.click(); } catch (err) {}
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          openedMenu = findNewMenu();
+          if (openedMenu) break;
+        }
+      }
+      if (openedMenu) {
+        translateMenuLabels(openedMenu);
+        attachConversationDownloadItem(0);
+        positionOfficialDomMenu(openedMenu, clientX, clientY);
+        requestAnimationFrame(() => {
+          translateMenuLabels(openedMenu);
+          positionOfficialDomMenu(openedMenu, clientX, clientY);
+        });
+        return;
+      }
+    }
+
+    // 兜底：若官方三点按钮不可用或未弹出 DOM 菜单，则渲染自绘星夜紫中文菜单（仅提供真实可执行项）
+    const fallbackItems = [
+      {
+        id: 'copy-title',
+        label: '复制对话标题',
+        disabled: !title,
+        action: async () => {
+          const ok = await copyText(title);
+          showToast(ok ? '对话标题已复制' : '复制标题失败');
+        }
+      },
+      {
+        id: 'export-md',
+        label: '导出 Markdown 对话',
+        action: async () => {
+          const selected = row.getAttribute('data-selected') === 'true';
+          if (!selected || !hasConversationMessages()) {
+            if (link) {
+              link.click();
+              showToast('已切换到该对话，加载后可再次导出');
+              return;
+            }
+            showToast('请先打开该对话再导出');
+            return;
+          }
+          downloadConversation(null);
+        }
+      }
+    ];
+    if (href) {
+      fallbackItems.push({
+        id: 'open-new-tab',
+        label: '在新窗口/标签打开',
+        action: () => {
+          try {
+            window.open(new URL(href, location.origin).toString(), '_blank', 'noopener');
+          } catch (err) {
+            if (link) link.click();
+          }
+        }
+      });
+    }
+    openUnifiedContextMenu(clientX, clientY, fallbackItems, '按住 Shift + 右键使用系统菜单');
+  }
+
+  function ensureUnifiedContextMenu() {
+    if (window.__agUnifiedContextMenuBound) return;
+    window.__agUnifiedContextMenuBound = true;
+
+    lifecycle.addListener(document, 'contextmenu', (event) => {
+      if (event.defaultPrevented) return;
+      // 逃生舱：按住 Shift + 右键放行原生系统菜单（保留 Inspect 等开发者功能）
+      if (event.shiftKey) {
+        closeUnifiedContextMenu();
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+      if (!target) return;
+      if (target.closest('#ag-context-menu, [role="menu"]')) return;
+
+      // 场景 A：输入框右键（含 Composer 内编辑器及常规文本输入控件）
+      const editor = target.closest('[contenteditable="true"], [contenteditable="plaintext-only"], textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="file"])')
+        || target.closest('#antigravity\\.agentSidePanelInputBox, .surface-composer')?.querySelector('[contenteditable="true"], textarea');
+      if (editor && (target.closest('#antigravity\\.agentSidePanelInputBox, .surface-composer') || target.closest('[contenteditable="true"], textarea, input'))) {
+        event.preventDefault();
+        event.stopPropagation();
+        openUnifiedContextMenu(event.clientX, event.clientY, buildEditorContextItems(editor));
+        return;
+      }
+
+      // 场景 C：侧栏对话行右键
+      const sidebarRow = target.closest('[data-testid="conversation-row-sidebar"]');
+      if (sidebarRow) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeUnifiedContextMenu();
+        void openSidebarRowContextMenu(sidebarRow, event.clientX, event.clientY);
+        return;
+      }
+
+      // 若命中显式文件链接路径，交由现有 ensureFileContextMenu 处理
+      if (typeof pathFromEvent === 'function' && pathFromEvent(target)) return;
+
+      // 场景 B：页面空白 / 活跃轨迹卡片 / 普通文本右键
+      const selText = String(window.getSelection?.()?.toString() || '').trim();
+      const insideTraj = Boolean(target.closest('#ag-trajectories-panel'));
+      const items = [];
+      if (selText) {
+        items.push({
+          id: 'copy-selection',
+          label: '复制选中文本',
+          shortcut: 'Ctrl+C',
+          action: async () => {
+            const ok = await copyText(selText);
+            if (ok) showToast('已复制选中文本');
+          }
+        });
+      }
+      if (insideTraj) {
+        if (items.length) items.push({ type: 'separator' });
+        items.push({
+          id: 'traj-refresh',
+          label: '刷新活跃轨迹',
+          action: () => {
+            if (window.__agTelemetry?.refreshTrajectories) window.__agTelemetry.refreshTrajectories();
+            else document.querySelector('#ag-trajectories-panel [data-traj-refresh]')?.click();
+          }
+        });
+        items.push({
+          id: 'traj-toggle-view',
+          label: '切换网格 / 列表视图',
+          action: () => {
+            document.querySelector('#ag-trajectories-panel [data-traj-view-toggle]')?.click();
+          }
+        });
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (!items.length) {
+        // 无选中文本的纯空白区：静默拦截，不再弹出无意义的灰色禁用 Copy 原生弹窗
+        closeUnifiedContextMenu();
+        return;
+      }
+      openUnifiedContextMenu(event.clientX, event.clientY, items);
+    }, true);
+
+    lifecycle.addListener(document, 'pointerdown', (event) => {
+      if (!agContextMenuEl) return;
+      if (agContextMenuEl.contains(event.target)) return;
+      closeUnifiedContextMenu();
+    }, true);
+
+    lifecycle.addListener(document, 'keydown', (event) => {
+      if (event.key === 'Escape' && agContextMenuEl) {
+        event.preventDefault();
+        closeUnifiedContextMenu();
+      }
+    }, true);
+
+    lifecycle.addListener(window, 'blur', () => closeUnifiedContextMenu());
+    lifecycle.addListener(document, 'scroll', (event) => {
+      if (!agContextMenuEl) return;
+      if (event.target instanceof Node && agContextMenuEl.contains(event.target)) return;
+      closeUnifiedContextMenu();
+    }, true);
   }
 
   let agMenuSweepAt = 0;
@@ -3993,6 +5136,7 @@
     const now = performance.now();
     if (now - agMenuSweepAt < 120) return;
     const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter((menu) => {
+      if (menu.id === 'ag-context-menu') return false;
       const rect = menu.getBoundingClientRect();
       return rect.width > 80 && rect.height > 30;
     });
@@ -4026,6 +5170,7 @@
 
   function attachPluginLocationItem(attempt) {
     const menu = [...document.querySelectorAll('[role="menu"]')].find((node) => {
+      if (node.id === 'ag-context-menu') return false;
       const rect = node.getBoundingClientRect();
       return rect.width > 80 && rect.height > 20 && /Disable|Remove|禁用|移除/.test(node.innerText);
     });
@@ -4203,69 +5348,173 @@
     }, true);
   }
 
-  function installSectionTransitions() {
-    if (window.__agSectionTransitionBound) return;
-    window.__agSectionTransitionBound = true;
+  function installSidebarExpandMotion() {
+    if (window.__agSidebarExpandMotionBound) return;
+    window.__agSidebarExpandMotionBound = true;
+    const reduceMotion = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : { matches: false };
+    let pendingTimer = 0;
+    let reflowTimer = 0;
+    let activeScrollBox = null;
+
+    const clearReflow = () => {
+      if (reflowTimer) {
+        lifecycle.clearTimeout(reflowTimer);
+        reflowTimer = 0;
+      }
+      if (activeScrollBox) {
+        activeScrollBox.classList.remove('ag-sidebar-reflowing');
+        activeScrollBox = null;
+      }
+    };
+
+    lifecycle.onDispose(clearReflow);
+    // 滚轮滚动立刻撤销槽位过渡，确保普通滚动零拖拽延迟
+    lifecycle.addListener(document, 'wheel', () => {
+      if (activeScrollBox) clearReflow();
+    }, { capture: true, passive: true });
+
     lifecycle.addListener(document, 'click', (event) => {
-      if (window.__agSectionTransitionBypass) return;
-      const button = event.target.closest?.('.bg-sidebar [data-testid="section-header"] h2 > button[aria-expanded]');
-      if (!button || typeof document.startViewTransition !== 'function') return;
-      const section = button.closest('[data-testid="section-header"]')?.parentElement;
-      if (!section) return;
+      if (reduceMotion && reduceMotion.matches) return;
+      const trigger = event.target.closest?.(
+        '.bg-sidebar [data-testid="project-header"], .bg-sidebar [data-testid="section-header"] h2 > button[aria-expanded]'
+      );
+      if (!trigger) return;
 
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      section.style.viewTransitionName = 'ag-section-motion';
-      window.__agSectionTransitionBypass = true;
+      const scrollBox = trigger.closest('.overflow-y-auto') || document.querySelector('.bg-sidebar .overflow-y-auto');
+      clearReflow();
+      if (scrollBox) {
+        activeScrollBox = scrollBox;
+        scrollBox.classList.add('ag-sidebar-reflowing');
+        reflowTimer = lifecycle.setTimeout(clearReflow, 280);
+      }
 
-      const transition = document.startViewTransition(async () => {
-        button.click();
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      const rowSelector = '.bg-sidebar [data-testid="conversation-row-sidebar"], .bg-sidebar .agy-sidebar-row';
+      const before = new WeakSet(document.querySelectorAll(rowSelector));
+      if (pendingTimer) {
+        lifecycle.clearTimeout(pendingTimer);
+        pendingTimer = 0;
+      }
 
-      const finish = () => {
-        section.style.viewTransitionName = '';
-        window.__agSectionTransitionBypass = false;
+      const animateNewRows = () => {
+        if (lifecycle.disposed || window.__agUiDisabled) return;
+        const fresh = [];
+        document.querySelectorAll(rowSelector).forEach((row) => {
+          if (!before.has(row)) fresh.push(row);
+        });
+        if (!fresh.length) return;
+        const batch = fresh.slice(0, 8);
+        batch.forEach((row, idx) => {
+          row.style.setProperty('--ag-row-delay', (idx * 14) + 'ms');
+          row.classList.add('ag-row-entering');
+        });
+        lifecycle.setTimeout(() => {
+          batch.forEach((row) => {
+            row.classList.remove('ag-row-entering');
+            row.style.removeProperty('--ag-row-delay');
+          });
+        }, 360);
       };
-      transition.finished.then(finish).catch(finish);
+
+      requestAnimationFrame(() => {
+        if (lifecycle.disposed || window.__agUiDisabled) return;
+        const immediate = Array.from(document.querySelectorAll(rowSelector)).some((row) => !before.has(row));
+        if (immediate) {
+          animateNewRows();
+          return;
+        }
+        pendingTimer = lifecycle.setTimeout(() => {
+          pendingTimer = 0;
+          animateNewRows();
+        }, 36);
+      });
     }, true);
   }
 
-  function projectTransitionTarget(button) {
-    return button.closest('.flex-1.min-h-0.overflow-y-auto') ||
-      button.closest('.overflow-y-auto') ||
-      button.closest('.bg-sidebar');
-  }
+  function ensureConfigStream() {
+    if (window.__agConfigStreamBound) return;
+    const token = typeof window.__AG_STARLIGHT_TOKEN__ === 'string'
+      ? window.__AG_STARLIGHT_TOKEN__.trim()
+      : '';
+    if (!token || typeof window.EventSource !== 'function') return;
+    window.__agConfigStreamBound = true;
 
-  function installProjectTransitions() {
-    if (window.__agProjectTransitionBound) return;
-    window.__agProjectTransitionBound = true;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    lifecycle.addListener(document, 'click', (event) => {
-      if (window.__agProjectTransitionBypass) return;
-      const button = event.target.closest?.('.bg-sidebar [data-testid="project-header"][aria-expanded]');
-      if (!button || typeof document.startViewTransition !== 'function' || reduceMotion.matches) return;
-      const target = projectTransitionTarget(button);
-      if (!target || window.__agProjectViewTransitioning) return;
+    const BACKOFF_MS = [2000, 5000, 10000];
+    let es = null;
+    let reconnectTimer = 0;
+    let backoffIdx = 0;
+    let connected = false;
+    let reconnects = 0;
+    let closed = false;
 
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      window.__agProjectViewTransitioning = true;
-      target.style.viewTransitionName = 'ag-project-motion';
-      window.__agProjectTransitionBypass = true;
+    const streamUrl = SIDECAR + '/api/config/stream?token=' + encodeURIComponent(token);
 
-      const transition = document.startViewTransition(async () => {
-        button.click();
-        await new Promise((resolve) => setTimeout(resolve, 110));
+    const closeSocket = () => {
+      if (es) {
+        try { es.close(); } catch (error) {}
+        es = null;
+      }
+      connected = false;
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || lifecycle.disposed || window.__agUiDisabled || reconnectTimer) return;
+      const delay = BACKOFF_MS[Math.min(backoffIdx, BACKOFF_MS.length - 1)];
+      backoffIdx = Math.min(backoffIdx + 1, BACKOFF_MS.length - 1);
+      reconnects += 1;
+      reconnectTimer = lifecycle.setTimeout(() => {
+        reconnectTimer = 0;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (closed || lifecycle.disposed || window.__agUiDisabled) return;
+      closeSocket();
+      try {
+        es = new window.EventSource(streamUrl);
+      } catch (error) {
+        scheduleReconnect();
+        return;
+      }
+      es.addEventListener('open', () => {
+        connected = true;
+        backoffIdx = 0;
       });
+      es.addEventListener('config', (event) => {
+        if (closed || lifecycle.disposed || window.__agUiDisabled) return;
+        try {
+          const patch = JSON.parse(event.data || '{}');
+          if (patch && typeof patch === 'object' && typeof window.__agApplyConfig === 'function') {
+            window.__agApplyConfig(patch);
+          }
+        } catch (error) {}
+      });
+      es.addEventListener('error', () => {
+        closeSocket();
+        scheduleReconnect();
+      });
+    };
 
-      const finish = () => {
-        target.style.viewTransitionName = '';
-        window.__agProjectTransitionBypass = false;
-        window.__agProjectViewTransitioning = false;
-      };
-      transition.finished.then(finish).catch(finish);
-    }, true);
+    window.__agConfigStreamState = () => ({
+      connected,
+      reconnects,
+      closed,
+      hasSource: Boolean(es)
+    });
+
+    lifecycle.onDispose(() => {
+      closed = true;
+      if (reconnectTimer) {
+        lifecycle.clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+      }
+      closeSocket();
+      delete window.__agConfigStreamState;
+    });
+
+    connect();
   }
 
   function sidecarJson(path, body) {
@@ -4699,7 +5948,6 @@
     let lastDraw = 0;
     let lastMeteor = 0;
     let meteors = [];
-    let bursts = [];
     const orbit = Array.from({ length: 7 }, (_, index) => ({
       base: (index / 7) * Math.PI * 2,
       speed: 0.22 + (index % 3) * 0.035,
@@ -4794,23 +6042,6 @@
       if (meteors.length > 3) meteors.shift();
     }
 
-    function spawnBurst(x, y) {
-      const count = Math.round(10 + state.intensity * 10);
-      for (let index = 0; index < count; index += 1) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 40 + Math.random() * 160;
-        bursts.push({
-          x,
-          y,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 30,
-          life: 0,
-          max: 0.6 + Math.random() * 0.4,
-          size: 2 + Math.random() * 3
-        });
-      }
-    }
-
     function drawOrbit(now) {
       if (state.mode !== 'orbit-meteor') return;
       const rect = composerRect(now);
@@ -4887,25 +6118,15 @@
       }
     }
 
-    function drawBursts(dt) {
-      for (let index = bursts.length - 1; index >= 0; index -= 1) {
-        const particle = bursts[index];
-        particle.life += dt;
-        if (particle.life > particle.max) {
-          bursts.splice(index, 1);
-          continue;
-        }
-        particle.vy += 120 * dt;
-        particle.x += particle.vx * dt;
-        particle.y += particle.vy * dt;
-        const alpha = 1 - particle.life / particle.max;
-        drawStar(particle.x, particle.y, particle.size * (0.7 + alpha * 0.6), particle.life * 4, alpha * 0.9);
-      }
+    function isWindowActive() {
+      if (document.hidden) return false;
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+      return true;
     }
 
     function frame(now) {
       raf = 0;
-      if (document.hidden || window.__agUiDisabled || state.mode === 'off' || state.mode === 'minimal') return;
+      if (!isWindowActive() || window.__agUiDisabled || state.mode === 'off' || state.mode === 'minimal') return;
       if (now - lastDraw < 40) {
         raf = requestAnimationFrame(frame);
         return;
@@ -4922,7 +6143,6 @@
       }
       drawMeteors(dt);
       drawOrbit(now);
-      drawBursts(dt);
       if (document.documentElement.classList.contains('ag-right-reading') && window.__agRightReadingRect) {
         const rr = window.__agRightReadingRect;
         if (rr && rr.width > 0 && rr.height > 0) {
@@ -4944,7 +6164,7 @@
       state.intensity = Math.max(0, Math.min(1, Number(next.intensity) || 0));
       state.frequency = Math.max(0, Math.min(1, Number(next.frequency) || 0));
       document.documentElement.classList.toggle('ag-stars-off', state.mode === 'off');
-      const active = !document.hidden && !window.__agUiDisabled && state.mode !== 'off' && state.mode !== 'minimal' && !reduceMotion.matches;
+      const active = isWindowActive() && !window.__agUiDisabled && state.mode !== 'off' && state.mode !== 'minimal' && !reduceMotion.matches;
       canvas.style.display = state.mode === 'off' || state.mode === 'minimal' ? 'none' : '';
       if (active) {
         if (!raf) {
@@ -4962,12 +6182,8 @@
     resize();
     lifecycle.addListener(window, 'resize', resize, { passive: true });
     lifecycle.addListener(document, 'visibilitychange', sync);
-    lifecycle.addListener(document, 'click', (event) => {
-      const send = event.target.closest?.('[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"]');
-      if (!send) return;
-      const rect = send.getBoundingClientRect();
-      spawnBurst(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    }, true);
+    lifecycle.addListener(window, 'blur', sync);
+    lifecycle.addListener(window, 'focus', sync);
     return { sync, canvas };
   }
 
@@ -5023,16 +6239,7 @@
   let effortDragging = false;
 
   function reopenModelMenu() {
-    let attempts = 0;
-    const tick = () => {
-      const trigger = getModelTrigger();
-      if (!trigger) return;
-      if (trigger.getAttribute('aria-expanded') === 'true') return;
-      trigger.click();
-      attempts += 1;
-      if (attempts < 3) window.setTimeout(tick, 240);
-    };
-    window.setTimeout(tick, 280);
+    // v5.6: 禁止定时器自动连点模型触发器，防止菜单关闭后被异常重开
   }
 
   async function switchEffort(targetOrIndex, opts = {}) {
@@ -5056,56 +6263,62 @@
     document.documentElement.classList.add('ag-effort-switching');
 
     // React Fiber 通道可用时直接切换模型档位，零闪烁不弹菜单
-    if (current.source === 'fiber' && current.ctx && typeof current.ctx.setSelectedModel === 'function' && targetTier.option) {
-      try {
-        current.ctx.setSelectedModel(targetTier.option);
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        showToast('思考强度 · ' + targetTier.fullLabel);
-      } finally {
-        document.documentElement.classList.remove('ag-effort-switching');
-        effortSwitching = false;
-        pill?.classList.remove('is-applying');
-        stopEffortSpring(pill);
-        ensureEffortPill();
-        ensureModelEffort();
+    if (current.source === 'fiber' && current.ctx && targetTier.option) {
+      if (current.isOrchestrator && typeof current.ctx.orchestratorPick?.select === 'function') {
+        try {
+          const pickVal = targetTier.option.value !== undefined ? targetTier.option.value : targetTier.option;
+          current.ctx.orchestratorPick.select(pickVal);
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          showToast('思考强度 · ' + targetTier.fullLabel);
+        } finally {
+          document.documentElement.classList.remove('ag-effort-switching');
+          effortSwitching = false;
+          pill?.classList.remove('is-applying');
+          stopEffortSpring(pill);
+          ensureEffortPill();
+          ensureModelEffort();
+        }
+        return;
       }
-      return;
+      if (!current.isOrchestrator && typeof current.ctx.setSelectedModel === 'function') {
+        try {
+          current.ctx.setSelectedModel(targetTier.option);
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          showToast('思考强度 · ' + targetTier.fullLabel);
+        } finally {
+          document.documentElement.classList.remove('ag-effort-switching');
+          effortSwitching = false;
+          pill?.classList.remove('is-applying');
+          stopEffortSpring(pill);
+          ensureEffortPill();
+          ensureModelEffort();
+        }
+        return;
+      }
     }
 
+    // v5.6: Fiber 不可用时禁止通过 trigger.click() 强行弹出模型菜单，避免弹窗现形与 Tooltip 挂起
     const isMenuOpen = () => getVisibleMenus().some((menu) => menu.querySelector('[data-testid="model-selector-panel"]'));
-    const menuWasOpen = isMenuOpen() || !!opts.keepMenuOpen;
-    if (!menuWasOpen) document.documentElement.classList.add('ag-cloak-model-menu');
-    const cloakTimer = window.setTimeout(() => {
-      document.documentElement.classList.remove('ag-cloak-model-menu');
-    }, 6000);
     try {
-      const trigger = getModelTrigger();
-      if (trigger && !isMenuOpen()) {
-        trigger.click();
-        for (let attempt = 0; attempt < 24 && !isMenuOpen(); attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 40));
-        }
+      if (!isMenuOpen()) {
+        showToast('请打开模型菜单手动切换思考强度');
+        return;
       }
-      const success = await applyEffort(targetTier, current.base);
+      const success = await applyEffort(targetTier, current.base, current);
       if (!success) {
         showToast('切换思考强度失败');
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      if (!menuWasOpen) closeModelMenu();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 160));
       showToast('思考强度 · ' + targetTier.fullLabel);
     } finally {
-      window.clearTimeout(cloakTimer);
-      if (!menuWasOpen) closeModelMenu();
-      else reopenModelMenu();
       document.documentElement.classList.remove('ag-cloak-model-menu');
       document.documentElement.classList.remove('ag-effort-switching');
-      if (!menuWasOpen) getModelTrigger()?.blur();
       effortSwitching = false;
       pill?.classList.remove('is-applying');
       stopEffortSpring(pill);
       ensureEffortPill();
+      ensureModelEffort();
     }
   }
 
@@ -5129,9 +6342,9 @@
         '<span class="ag-effort-kicker">思考</span>',
         '<span class="ag-effort-track" role="status" aria-label="思考强度固定档位" aria-disabled="true" data-fixed="true" data-tier-ratio="mid" style="--pos:1">',
         '<span class="ag-effort-rail"></span>',
-        '<span class="ag-effort-fill"></span>',
+        '<span class="ag-effort-fill">' + EFFORT_STARS_HTML + '</span>',
         '<span class="ag-effort-ticks">' + ticksHtml + '</span>',
-        '<span class="ag-effort-thumb"></span>',
+        '<span class="ag-effort-thumb">' + EFFORT_ORBIT_HTML + '<span class="ag-effort-thumb-notch" aria-hidden="true"></span></span>',
         '</span>',
         '<span class="ag-effort-value">' + escapeHtml(info.current.label) + '</span>'
       ].join('');
@@ -5140,9 +6353,9 @@
       '<span class="ag-effort-kicker">思考</span>',
       '<span class="ag-effort-track" role="slider" tabindex="0" aria-label="思考强度" aria-valuemin="0" aria-valuemax="' + max + '" aria-valuenow="' + info.index + '" aria-valuetext="' + escapeHtml(info.current.fullLabel) + '" data-tier-count="' + count + '" data-tier-ratio="' + ratioTagForPos(pos) + '" style="--pos:' + pos + '">',
       '<span class="ag-effort-rail"></span>',
-      '<span class="ag-effort-fill"></span>',
+      '<span class="ag-effort-fill">' + EFFORT_STARS_HTML + '</span>',
       '<span class="ag-effort-ticks">' + ticksHtml + '</span>',
-      '<span class="ag-effort-thumb"></span>',
+      '<span class="ag-effort-thumb">' + EFFORT_ORBIT_HTML + '<span class="ag-effort-thumb-notch" aria-hidden="true"></span></span>',
       '</span>',
       '<span class="ag-effort-value">' + escapeHtml(info.current.label) + '</span>'
     ].join('');
@@ -5161,6 +6374,7 @@
     if (tier) track.setAttribute('aria-valuetext', tier.fullLabel);
     track.dataset.level = String(clampedIndex);
     track.dataset.tierRatio = ratioTagForPos(posRatio !== undefined ? posRatio : (info.fixed ? 1 : clampedIndex / max));
+    syncEffortStateAttrs(pill, info, clampedIndex);
     track.querySelectorAll('.ag-effort-ticks i').forEach((node, idx) => {
       if (idx <= clampedIndex) node.setAttribute('data-reached', 'true');
       else node.removeAttribute('data-reached');
@@ -5261,6 +6475,7 @@
   }
 
   function bindEffortSlider(pill) {
+    bindPrismPointerGlow(pill, '.ag-effort-thumb');
     const track = pill.querySelector('.ag-effort-track');
     if (!track || track.__agBound) return;
     track.__agBound = true;
@@ -5366,7 +6581,8 @@
   function stabilizeEffortTriggerWidth(info) {
     const trigger = getModelTrigger();
     if (!trigger || !info) return;
-    const sig = info.base + '|' + info.tiers.map((t) => t.triggerSuffix).join(',');
+    const prefix = info.isOrchestrator ? ('Orchestrator ' + info.base) : info.base;
+    const sig = prefix + '|' + info.tiers.map((t) => t.triggerSuffix).join(',');
     if (trigger.__agEffortSig === sig) return;
     trigger.__agEffortSig = sig;
     trigger.style.minWidth = '';
@@ -5378,8 +6594,9 @@
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ');
-      maxWidth = Math.max.apply(null, info.tiers.map((t) => ctx.measureText(info.base + ' ' + t.triggerSuffix).width));
-      currentWidth = ctx.measureText(info.base + ' ' + info.current.triggerSuffix).width;
+      const suffixFor = (t) => (info.isOrchestrator && t.key === 'xhigh' ? 'Extra High' : t.triggerSuffix);
+      maxWidth = Math.max.apply(null, info.tiers.map((t) => ctx.measureText(prefix + ' ' + suffixFor(t)).width));
+      currentWidth = ctx.measureText(prefix + ' ' + suffixFor(info.current)).width;
     } catch (error) {
       return;
     }
@@ -5406,10 +6623,9 @@
       pill = document.createElement('div');
       pill.id = 'ag-effort-pill';
     }
-    const tierSig = info.base + '|' + info.tiers.map((t) => t.key).join(',');
+    const tierSig = (info.isOrchestrator ? 'orch:' : '') + info.base + '|' + (info.fixed ? 'fixed:' : '') + info.tiers.map((t) => t.key).join(',');
     pill.__agEffortInfo = info;
-    if (info.fixed) pill.setAttribute('data-fixed', 'true');
-    else pill.removeAttribute('data-fixed');
+    syncEffortStateAttrs(pill, info);
 
     if (!pill.querySelector('.ag-effort-track') || pill.dataset.tierSig !== tierSig) {
       pill.dataset.tierSig = tierSig;
@@ -5420,6 +6636,8 @@
     if (!pill.__agPillStopBound) {
       pill.__agPillStopBound = true;
       pill.addEventListener('pointerdown', (event) => event.stopPropagation());
+      pill.addEventListener('mousedown', (event) => event.stopPropagation());
+      pill.addEventListener('click', (event) => event.stopPropagation());
     }
     const host = trigger.closest('.no-focus-agent-input') || trigger.parentElement;
     if (host && pill.previousElementSibling !== host) host.after(pill);
@@ -5427,12 +6645,13 @@
     if (!effortSwitching && !effortDragging && (!pill.__agEffortSpringing || pill.dataset.targetIndex !== String(info.index))) {
       setEffortSliderVisual(pill, info.index);
     }
+    const displayTitle = info.isOrchestrator ? ((info.orchestratorLabel || 'Orchestrator') + ' · ' + info.base) : info.base;
     if (info.fixed) {
-      pill.title = info.base + '：固定思考强度（' + info.current.fullLabel + '）';
+      pill.title = displayTitle + '：固定思考强度（' + info.current.fullLabel + '）';
     } else {
       const names = info.tiers.map((t) => t.label).join(' / ');
       const maxKey = Math.min(info.tiers.length, 9);
-      pill.title = info.base + ' · 思考强度（' + names + '），拖动或 Alt+1~' + maxKey + ' 切换';
+      pill.title = displayTitle + ' · 思考强度（' + names + '），拖动或 Alt+1~' + maxKey + ' 切换';
     }
   }
 
@@ -5461,11 +6680,15 @@
     immersiveBound = true;
     lifecycle.addListener(document, 'keydown', (event) => {
       if (event.altKey && !event.ctrlKey && !event.metaKey && (event.code === 'KeyZ' || event.key.toLowerCase() === 'z')) {
+        if (event.repeat || event.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
         toggleImmersive();
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code)) {
+        if (event.repeat || event.isComposing) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target && target.closest('input, textarea, select, [contenteditable="true"], .xterm')) return;
         const info = modelBaseFromTrigger();
         const index = Number(event.code.slice(-1)) - 1;
         if (!info || info.fixed || index < 0 || index >= info.tiers.length) return;
@@ -5476,7 +6699,7 @@
         switchEffort(info.tiers[index]).catch(() => {});
       }
     }, true);
-    document.addEventListener('pointerover', (event) => {
+    lifecycle.addListener(document, 'pointerover', (event) => {
       if (!document.documentElement.classList.contains('ag-immersive')) return;
       const insideUi = event.target.closest?.('.bg-sidebar, #antigravity.agentSidePanelInputBox');
       document.documentElement.classList.toggle('ag-immersive-awake', Boolean(insideUi));
@@ -5537,13 +6760,25 @@
     window.__agQuestMonitor = true;
     let questStart = 0;
     let questFired = false;
-    window.__agQuestTimer = window.setInterval(() => {
-      if (window.__agUiDisabled) return;
-      const stopButton = Array.from(document.querySelectorAll('[aria-label="Stop execution"], [data-testid*="stop-execution"], button[aria-label*="Stop"]'))
-        .find((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
-        });
+    const isNodeVisible = (node) => {
+      if (!node || !node.isConnected) return false;
+      if (typeof node.checkVisibility === 'function') {
+        try {
+          return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        } catch (error) {}
+      }
+      return node.offsetParent !== null;
+    };
+    const checkQuest = () => {
+      if (window.__agUiDisabled || document.hidden) return;
+      const candidates = document.querySelectorAll('[aria-label="Stop execution"], [data-testid*="stop-execution"], button[aria-label*="Stop"]');
+      let stopButton = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (isNodeVisible(candidates[i])) {
+          stopButton = candidates[i];
+          break;
+        }
+      }
       if (stopButton) {
         if (!questStart) {
           questStart = Date.now();
@@ -5558,23 +6793,147 @@
         questFired = true;
         showQuestBanner(elapsed);
       }
-    }, 700);
+    };
+    const bus = window.__agStarlightBus;
+    window.__agQuestTimer = bus && typeof bus.onTick === 'function'
+      ? bus.onTick('quest-monitor', 1500, checkQuest)
+      : window.setInterval(checkQuest, 1500);
+  }
+
+  function isComposerContextTrayCandidate(el, editor) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el === editor || (editor && el.contains(editor))) return false;
+    if (el.matches('[data-ag-panel-id], #ag-telemetry-bar, #ag-task-bar, #ag-quick-goal, #ag-trajectories-panel, #ag-effort-pill, [class*="input-footer"], .agy-composer-footer')) {
+      return false;
+    }
+    if (el.querySelector('[contenteditable="true"], textarea, [data-testid="send-button"], [data-testid="model-selector-trigger"], [data-testid="input-attachment"], [class*="input-footer"], .agy-composer-footer')) {
+      return false;
+    }
+    const buttons = Array.from(el.querySelectorAll('button, [role="button"], [role="combobox"]')).filter((btn) => !btn.closest('[data-ag-panel-id]'));
+    if (!buttons.length) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.height > 64) return false;
+    const text = (el.textContent || '').trim();
+    const hasContextHint = /本机|云端|本地检出|工作树|工作区|Local|Cloud|Worktree|Checkout|Branch|Repository|Workspace/i.test(text)
+      || Boolean(el.querySelector('[data-testid*="environment" i], [data-testid*="workspace" i], [data-testid*="branch" i], [data-testid*="checkout" i], [data-testid*="worktree" i], [data-testid*="location" i], [data-testid*="context" i]'))
+      || el.classList.contains('border-b');
+    return buttons.length >= 2 || hasContextHint;
+  }
+
+  function clearComposerTwoTierClasses(root) {
+    if (!root) return;
+    root.classList.remove('ag-composer-has-tray', 'ag-composer-deck-split');
+    root.querySelectorAll('.ag-composer-tray, .ag-composer-deck, .ag-composer-deck-part, .ag-composer-deck-first, .ag-composer-deck-last').forEach((node) => {
+      node.classList.remove('ag-composer-tray', 'ag-composer-deck', 'ag-composer-deck-part', 'ag-composer-deck-first', 'ag-composer-deck-last');
+    });
+  }
+
+  function ensureComposerTwoTierDeck() {
+    const composers = new Set();
+    const main = getComposer();
+    if (main) composers.add(main);
+    document.querySelectorAll('.surface-composer').forEach((node) => composers.add(node));
+    const managedHosts = new Set();
+
+    composers.forEach((composer) => {
+      if (!(composer instanceof HTMLElement) || !composer.isConnected) return;
+      // 若外层 .surface-composer 与内层 #antigravity.agentSidePanelInputBox 嵌套，优先处理包含上下文条的那个
+      const editor = composer.querySelector('[contenteditable="true"], textarea');
+      if (!editor) return;
+
+      const directChildren = Array.from(composer.children).filter(
+        (child) => child instanceof HTMLElement && !child.matches('[data-ag-panel-id], style, script')
+      );
+
+      let host = null;
+      let tray = null;
+      let deck = null;
+      let splitParts = null;
+
+      // 情况 1：上下文条为 composer 内部首个可见子元素（紧邻主卡或平铺输入区）
+      const firstCandidate = directChildren.find((child) => isComposerContextTrayCandidate(child, editor));
+      if (firstCandidate && directChildren.indexOf(firstCandidate) === 0) {
+        const rest = directChildren.slice(1).filter((child) => {
+          const cs = getComputedStyle(child);
+          return cs.display !== 'none';
+        });
+        if (rest.length === 1 && rest[0].contains(editor)) {
+          host = composer;
+          tray = firstCandidate;
+          deck = rest[0];
+        } else if (rest.length > 1 && rest.some((child) => child.contains(editor))) {
+          host = composer;
+          tray = firstCandidate;
+          splitParts = rest;
+        }
+      }
+
+      // 情况 2：上下文条位于 composer 正上方同级兄弟节点（共享一个紧凑父容器，非首页大画布）
+      if (!tray) {
+        const prev = composer.previousElementSibling;
+        const parent = composer.parentElement;
+        if (
+          prev instanceof HTMLElement &&
+          parent instanceof HTMLElement &&
+          !parent.classList.contains('ag-home-stage-active') &&
+          parent !== document.body &&
+          isComposerContextTrayCandidate(prev, editor)
+        ) {
+          host = parent;
+          tray = prev;
+          deck = composer;
+        }
+      }
+
+      if (host && tray && (deck || (splitParts && splitParts.length))) {
+        managedHosts.add(host);
+        // 清理可能残留的旧标记再精准打标（只改类名，绝不搬移 React 节点）
+        if (host !== composer) composer.classList.remove('ag-composer-has-tray', 'ag-composer-deck-split');
+        host.classList.add('ag-composer-has-tray');
+        host.querySelectorAll('.ag-composer-tray').forEach((n) => { if (n !== tray) n.classList.remove('ag-composer-tray'); });
+        tray.classList.add('ag-composer-tray');
+        if (deck) {
+          host.classList.remove('ag-composer-deck-split');
+          host.querySelectorAll('.ag-composer-deck').forEach((n) => { if (n !== deck) n.classList.remove('ag-composer-deck'); });
+          host.querySelectorAll('.ag-composer-deck-part').forEach((n) => n.classList.remove('ag-composer-deck-part', 'ag-composer-deck-first', 'ag-composer-deck-last'));
+          deck.classList.add('ag-composer-deck');
+        } else {
+          host.classList.add('ag-composer-deck-split');
+          host.querySelectorAll('.ag-composer-deck').forEach((n) => n.classList.remove('ag-composer-deck'));
+          host.querySelectorAll('.ag-composer-deck-part').forEach((n) => {
+            if (!splitParts.includes(n)) n.classList.remove('ag-composer-deck-part', 'ag-composer-deck-first', 'ag-composer-deck-last');
+          });
+          splitParts.forEach((part, idx) => {
+            part.classList.add('ag-composer-deck-part');
+            part.classList.toggle('ag-composer-deck-first', idx === 0);
+            part.classList.toggle('ag-composer-deck-last', idx === splitParts.length - 1);
+          });
+        }
+      } else if (!managedHosts.has(composer)) {
+        clearComposerTwoTierClasses(composer);
+      }
+    });
+
+    document.querySelectorAll('.ag-composer-has-tray').forEach((node) => {
+      if (!managedHosts.has(node)) clearComposerTwoTierClasses(node);
+    });
   }
 
   const scanSteps = [
     ensureUsagePanel,
+    ensureComposerTwoTierDeck,
     ensureComposerEntrances,
     ensureConversationActions,
     ensureSidebarHandle,
     ensureWindowMenu,
     ensureFileContextMenu,
+    ensureUnifiedContextMenu,
     ensureCustomizationsPage,
     ensureConversationDownloadMenu,
     ensureConversationDownloadButton,
     ensureMenuSweep,
     enhanceSkillCards,
-    installSectionTransitions,
-    installProjectTransitions,
+    installSidebarExpandMotion,
     installEffortMenuGuard,
     ensureModelEffort,
     ensureChatMinimap,
@@ -5719,7 +7078,7 @@
     if (element.closest('.ag-attachment-ghost, [data-testid="input-attachment"]')) return true;
     if (element.closest('[data-markdown-root]')) return true;
     if (element.closest('[contenteditable="true"]')) return true;
-    if (element.closest('#ag-chat-minimap, #ag-minimap-preview, #ag-minimap-list, .ag-minimap-head, .ag-minimap-thumb, #ag-quest-banner, #ag-effort-pill, #ag-immersive-toggle, #ag-ui-toast, .ag-usage-strip, .ag-skill-star, .ag-plugin-tab, .ag-plugin-empty')) return true;
+    if (element.closest('#ag-chat-minimap, #ag-minimap-preview, #ag-minimap-list, .ag-minimap-head, .ag-minimap-thumb, #ag-quest-banner, #ag-effort-pill, #ag-immersive-toggle, #ag-ui-toast, #ag-context-menu, .ag-usage-strip, .ag-skill-star, .ag-plugin-tab, .ag-plugin-empty')) return true;
     return false;
   }
 
@@ -5743,6 +7102,10 @@
   window.__agExtendedUiRefresh = scan;
   window.__agPerf = { scans: () => scanCount };
   scan();
+  ensureConfigStream();
+  if (!window.__agHoldBootVeil) {
+    try { window.__agClearBootVeil?.(); } catch (error) {}
+  }
   window.__agRestoreReloadDraft?.();
   hydratePromptPresets();
   lifecycle.setTimeout(scan, 300);
@@ -5762,11 +7125,13 @@
   const runMaintenance = () => {
     if (window.__agUiDisabled) return;
     ensureUsagePanel();
+    ensureComposerTwoTierDeck();
     ensureComposerEntrances();
     ensureConversationActions();
     ensureSidebarHandle();
     ensureWindowMenu();
     ensureFileContextMenu();
+    ensureUnifiedContextMenu();
     ensureCustomizationsPage();
     ensureConversationDownloadMenu();
     ensureConversationDownloadButton();
@@ -5795,7 +7160,8 @@
     if (starBus && typeof maintenanceTimer === 'function') maintenanceTimer();
     else window.clearInterval(maintenanceTimer);
     if (window.__agQuestTimer) {
-      window.clearInterval(window.__agQuestTimer);
+      if (typeof window.__agQuestTimer === 'function') window.__agQuestTimer();
+      else window.clearInterval(window.__agQuestTimer);
       delete window.__agQuestTimer;
     }
     lifecycle.disposeAll();
@@ -5819,20 +7185,24 @@
       }
     }
     document.querySelectorAll('[data-ag-composer-action="toggle-panel"], [data-ag-panel-id]').forEach((node) => node.remove());
+    document.querySelectorAll('.ag-composer-has-tray').forEach((node) => clearComposerTwoTierClasses(node));
     document.getElementById('ag-effort-pill')?.remove();
+    closeUnifiedContextMenu();
     document.querySelectorAll('.ag-model-effort').forEach((node) => node.remove());
     const boundFlags = [
       '__agModelRowSelectionBound',
       '__agEffortMenuGuard',
       '__agWindowMenuBound',
       '__agFileContextMenuBound',
+      '__agUnifiedContextMenuBound',
       '__agMessageActionsBound',
       '__agConversationDownloadButtonBound',
       '__agConversationDownloadBound',
       '__agPluginLocationBound',
       '__agSkillFolderBound',
-      '__agSectionTransitionBound',
-      '__agProjectTransitionBound',
+      '__agSidebarHandleBound',
+      '__agSidebarExpandMotionBound',
+      '__agConfigStreamBound',
       '__agMinimapListBound',
       '__agQuestMonitor'
     ];

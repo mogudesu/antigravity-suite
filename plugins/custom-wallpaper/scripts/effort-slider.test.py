@@ -2,6 +2,7 @@
 """Playwright regression & UI geometry test for adaptive Starlight Flowing Effort Slider (v5.2.0)."""
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -17,8 +18,18 @@ UI_ENHANCE_JS = HERE / "ui-enhance.js"
 results = []
 
 
+def browser_launch_options():
+    """Use an already-installed host Chromium when Playwright's default is absent."""
+    explicit = os.environ.get("AG_TEST_CHROMIUM")
+    candidates = [explicit] if explicit else []
+    browsers_root = Path(os.environ.get("USERPROFILE", "")) / ".office-raccoon" / "agent" / "browsers"
+    candidates.extend(str(path) for path in sorted(browsers_root.glob("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"), reverse=True))
+    executable = next((path for path in candidates if path and Path(path).is_file()), None)
+    return {"headless": True, **({"executable_path": executable} if executable else {})}
+
+
 def check(name, ok, detail=""):
-    results.append({"name": name, "ok": bool(ok), "detail": str(detail)[:300]})
+    results.append({"name": name, "ok": bool(ok), "detail": str(detail)[:4000]})
     print(("PASS  " if ok else "FAIL  ") + name + (("  -> " + str(detail)[:220]) if detail and not ok else ""))
 
 
@@ -132,6 +143,15 @@ def setup_fiber_models():
         ['medium', makeOpt('gpt-oss-120b', 'GPT-OSS 120B (Medium)')],
       ]);
 
+      const orchestratorMap = new Map([
+        ['low', makeOpt('gemini-pro-orchestrator-low', 'Orchestrator: Gemini 4 Hydrogen (Low)', 'Orchestrator · Hydrogen Low')],
+        ['high', makeOpt('gemini-pro-orchestrator-high', 'Orchestrator: Gemini 4 Hydrogen (High)', 'Orchestrator · Hydrogen High')],
+      ]);
+
+      const orchestratorFixedMap = new Map([
+        ['high', makeOpt('gemini-pro-orchestrator', 'Orchestrator: Gemini 4 Hydrogen (High)', 'Orchestrator · Hydrogen High')],
+      ]);
+
       const effortIndex = new Map([
         ['Gemini 4 Hydrogen', hydroMap],
         ['Gemini 4 Argon', argonMap],
@@ -159,7 +179,7 @@ def setup_fiber_models():
         },
       };
       window.__MOCK_CTX__ = ctx;
-      window.__MOCK_MODELS__ = { hydroMap, argonMap, duoMap, gptOssMap };
+      window.__MOCK_MODELS__ = { hydroMap, argonMap, duoMap, gptOssMap, orchestratorMap, orchestratorFixedMap };
       return true;
     }"""
 
@@ -169,11 +189,11 @@ def main():
     css_src = extract_effort_css(apply_src)
     ui_src = UI_ENHANCE_JS.read_text(encoding="utf-8")
 
-    check("extracted starlight CSS from apply.js contains keyframes & pill",
-          "@keyframes agStarlightFlow" in css_src and "#ag-effort-pill" in css_src and ".ag-model-effort" in css_src)
+    check("extracted v5.6 purple gradient slider CSS from apply.js contains pill & model panel",
+          "#ag-effort-pill" in css_src and ".ag-model-effort" in css_src and "#7C3AED" in css_src)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(**browser_launch_options())
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         page_errors = []
         page.on("pageerror", lambda err: page_errors.append(str(err)))
@@ -213,10 +233,16 @@ def main():
             activeTicks: ticks.filter((n) => n.getAttribute('data-active') === 'true').map((n) => n.dataset.index),
             reachedTicks: ticks.filter((n) => n.getAttribute('data-reached') === 'true').map((n) => n.dataset.index),
             trackTravel: track?.style.getPropertyValue('--track-travel'),
+            pillHeight: pillStyle?.height,
+            fillHeight: fillStyle?.height,
             fillAnim: fillStyle?.animationName,
-            fillBgSize: fillStyle?.backgroundSize,
-            fillAfterAnim: fillAfterStyle?.animationName,
+            fillAfterContent: fillAfterStyle?.content,
             thumbAnim: thumbStyle?.animationName,
+            thumbWidth: thumbStyle?.width,
+            thumbHeight: thumbStyle?.height,
+            fillBackground: fillStyle?.backgroundImage,
+            starCount: fill?.querySelectorAll('.ag-effort-star').length,
+            orbitCount: thumb?.querySelectorAll('.ag-effort-orbit__satellite').length,
             pillOverflow: pillStyle?.overflow,
             valScrollW: value?.scrollWidth,
             valClientW: value?.clientWidth,
@@ -224,17 +250,25 @@ def main():
           };
         }""")
 
-        check("UI_VERSION is 5.3.0 and #ag-effort-pill mounted", state["version"] == "5.3.0" and state["hasPill"], state)
+        check("UI_VERSION is 6.0.4 and #ag-effort-pill mounted", state["version"] == "6.0.4" and state["hasPill"], state)
         check("4-tier Hydrogen Extra: unsorted Map sorted to 4 ticks at index 3 (极高)",
               state["fixed"] is None and state["role"] == "slider" and state["min"] == "0" and state["max"] == "3"
               and state["now"] == "3" and state["valueText"] == "极高" and state["tickCount"] == 4
               and state["activeTicks"] == ["3"] and state["reachedTicks"] == ["0", "1", "2", "3"],
               state)
-        check("flowing starlight animations active on fill, comet ::after, and thumb pulse",
-              "agStarlightFlow" in (state["fillAnim"] or "")
-              and state["fillBgSize"] == "220% 100%"
-              and "agStarlightComet" in (state["fillAfterAnim"] or "")
-              and "agStarlightPulse" in (state["thumbAnim"] or ""),
+        check("v5.6 purple gradient 5px thin track, 12px knob, zero stars/satellites/infinite animations",
+              state["pillHeight"] == "27px"
+              and state["fillHeight"] == "5px"
+              and state["thumbWidth"] == "12px"
+              and state["thumbHeight"] == "12px"
+              and state["fillAnim"] == "none"
+              and state["thumbAnim"] == "none"
+              and state["starCount"] == 0
+              and state["orbitCount"] == 0
+              and "rgb(91, 33, 182)" in (state["fillBackground"] or "")
+              and "rgb(124, 58, 237)" in (state["fillBackground"] or "")
+              and "rgb(167, 139, 250)" in (state["fillBackground"] or "")
+              and "rgb(246, 216, 147)" not in (state["fillBackground"] or ""),
               state)
         check("geometry: --track-travel > 0 and value label not clipped inside pill",
               float((state["trackTravel"] or "0").replace("px", "") or 0) > 0
@@ -278,6 +312,15 @@ def main():
               after_arrow == "hydro-med" and after_end == "hydro-xhigh"
               and after_alt3["selectedId"] == "hydro-high" and after_alt3["val"] == "高",
               {"arrow": after_arrow, "end": after_end, "alt3": after_alt3})
+
+        # 3b. Alt+1~9 inside contenteditable editor must be ignored (no accidental effort switch)
+        page.locator('[contenteditable="true"]').focus()
+        page.keyboard.press("Alt+1")
+        page.wait_for_timeout(80)
+        after_editor_alt1 = page.evaluate("() => window.__MOCK_CTX__.selectedModel.modelId")
+        check("Alt+1 inside [contenteditable=true] is ignored without switching effort",
+              after_editor_alt1 == "hydro-high",
+              after_editor_alt1)
 
         # 4. Auto-adapt when switching to 3-tier Argon model
         page.evaluate("() => window.__MOCK_CTX__.setSelectedModel(window.__MOCK_MODELS__.argonMap.get('medium'))")
@@ -341,6 +384,8 @@ def main():
         page.wait_for_timeout(120)
         menu_state = page.evaluate("""() => {
           const card = document.querySelector('.ag-model-effort');
+          const fill = card?.querySelector('.ag-effort-prism-fill');
+          const knob = card?.querySelector('.ag-effort-prism-knob');
           return {
             exists: !!card,
             badge: card?.querySelector('.ag-effort-tier-badge')?.textContent?.trim(),
@@ -348,12 +393,18 @@ def main():
             ticks: card?.querySelectorAll('.ag-effort-ticks i').length,
             scale: Array.from(card?.querySelectorAll('.ag-effort-scale span') || []).map((s) => s.textContent.trim()),
             rangeMax: card?.querySelector('input[type="range"]')?.max,
+            fillHeight: fill ? getComputedStyle(fill).height : '',
+            knobWidth: knob ? getComputedStyle(knob).width : '',
+            starCount: card?.querySelectorAll('.ag-effort-star').length,
+            orbitCount: card?.querySelectorAll('.ag-effort-orbit__satellite').length,
           };
         }""")
-        check("dropdown .ag-model-effort renders dynamic 4-tier adaptive card",
+        check("dropdown .ag-model-effort renders dynamic 4-tier adaptive purple 5px slider without stars/satellites",
               menu_state["exists"] and menu_state["badge"] == "4 档自适应"
               and menu_state["val"] == "极高" and menu_state["ticks"] == 4
-              and menu_state["scale"] == ["低", "中", "高", "极高"] and menu_state["rangeMax"] == "3",
+              and menu_state["scale"] == ["低", "中", "高", "极高"] and menu_state["rangeMax"] == "3"
+              and menu_state["fillHeight"] == "5px" and menu_state["knobWidth"] == "12px"
+              and menu_state["starCount"] == 0 and menu_state["orbitCount"] == 0,
               menu_state)
 
         # 7b. Interactive range change inside dropdown .ag-model-effort
@@ -371,6 +422,61 @@ def main():
         check("dropdown .ag-model-effort range change switches Hydrogen to medium (中)",
               after_menu_drag["selectedId"] == "hydro-med" and after_menu_drag["cardVal"] == "中",
               after_menu_drag)
+
+        # 7c. Orchestrator auto-adapts to the two tiers actually exposed by the model.
+        page.evaluate("""() => {
+          window.__MOCK_CTX__.effortIndex.set('Orchestrator', window.__MOCK_MODELS__.orchestratorMap);
+          window.__MOCK_CTX__.setSelectedModel(window.__MOCK_MODELS__.orchestratorMap.get('high'));
+        }""")
+        page.wait_for_timeout(140)
+        orch_state = page.evaluate("""() => ({
+          pillOrch: document.getElementById('ag-effort-pill')?.dataset.orchestrator,
+          tunable: document.getElementById('ag-effort-pill')?.dataset.orchTunable,
+          max: document.querySelector('#ag-effort-pill .ag-effort-track')?.getAttribute('aria-valuemax'),
+          now: document.querySelector('#ag-effort-pill .ag-effort-track')?.getAttribute('aria-valuenow'),
+          ticks: document.querySelectorAll('#ag-effort-pill .ag-effort-ticks i').length,
+          cardOrch: document.querySelector('.ag-model-effort')?.dataset.orchestrator,
+          chip: document.querySelector('.ag-model-effort .ag-effort-orch-chip')?.textContent,
+          rangeMax: document.querySelector('.ag-model-effort input[type="range"]')?.max,
+          opacity: document.querySelector('.ag-model-effort .ag-effort-prism-fill') ? getComputedStyle(document.querySelector('.ag-model-effort .ag-effort-prism-fill')).opacity : '',
+        })""")
+        check("Orchestrator syncs two real tiers and exposes tunable purple slider in both sliders",
+              orch_state["pillOrch"] == "true" and orch_state["tunable"] == "true"
+              and orch_state["max"] == "1" and orch_state["now"] == "1" and orch_state["ticks"] == 2
+              and orch_state["cardOrch"] == "true" and orch_state["chip"] == "ORCH"
+              and orch_state["rangeMax"] == "1" and orch_state["opacity"] == "0.96",
+              orch_state)
+        page.locator("#ag-effort-pill .ag-effort-track").focus()
+        page.keyboard.press("Home")
+        page.wait_for_timeout(120)
+        orch_low = page.evaluate("() => window.__MOCK_CTX__.selectedModel.modelId")
+        check("Orchestrator keyboard Home selects its native low tier", orch_low == "gemini-pro-orchestrator-low", orch_low)
+
+        # 7d. One-tier Orchestrator is a compatible fixed display, never a fake slider.
+        page.evaluate("""() => {
+          window.__MOCK_CTX__.effortIndex.set('Orchestrator', window.__MOCK_MODELS__.orchestratorFixedMap);
+          window.__MOCK_CTX__.setSelectedModel(window.__MOCK_MODELS__.orchestratorFixedMap.get('high'));
+        }""")
+        page.wait_for_timeout(140)
+        orch_fixed = page.evaluate("""() => ({
+          fixed: document.getElementById('ag-effort-pill')?.dataset.fixed,
+          role: document.querySelector('#ag-effort-pill .ag-effort-track')?.getAttribute('role'),
+          orch: document.querySelector('.ag-model-effort')?.dataset.orchestrator,
+          cardFixed: document.querySelector('.ag-model-effort')?.dataset.fixed,
+          range: !!document.querySelector('.ag-model-effort input[type="range"]'),
+          badge: document.querySelector('.ag-model-effort .ag-effort-tier-badge')?.textContent.trim(),
+        })""")
+        check("Fixed Orchestrator degrades to truthful fixed status instead of unusable range",
+              orch_fixed["fixed"] == "true" and orch_fixed["role"] == "status"
+              and orch_fixed["orch"] == "true" and orch_fixed["cardFixed"] == "true"
+              and orch_fixed["range"] is False and orch_fixed["badge"] == "固定档位",
+              orch_fixed)
+        page.evaluate("""() => {
+          window.__MOCK_CTX__.effortIndex.set('Gemini 4 Hydrogen', window.__MOCK_MODELS__.hydroMap);
+          window.__MOCK_CTX__.setSelectedModel(window.__MOCK_MODELS__.hydroMap.get('xhigh'));
+          window.__agExtendedUiRefresh?.();
+        }""")
+        page.wait_for_timeout(140)
 
         # 8. Pure DOM fallback (without React Fiber context)
         page.evaluate("""() => {
@@ -390,6 +496,26 @@ def main():
         check("DOM fallback without Fiber reads Hydrogen Extra as 4 tiers at index 3 (极高)",
               dom_fallback["max"] == "3" and dom_fallback["now"] == "3" and dom_fallback["val"] == "极高",
               dom_fallback)
+
+        # 8b. Without Fiber and with menu closed, switching effort MUST NOT click model trigger
+        page.evaluate("""() => {
+          window.__triggerClickCount = 0;
+          const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
+          trigger.addEventListener('click', () => { window.__triggerClickCount += 1; });
+        }""")
+        page.locator("#ag-effort-pill .ag-effort-track").focus()
+        page.keyboard.press("ArrowLeft")
+        page.wait_for_timeout(150)
+        no_popup_state = page.evaluate("""() => ({
+          triggerClicks: window.__triggerClickCount,
+          toastText: document.getElementById('ag-ui-toast')?.textContent || '',
+          cloaked: document.documentElement.classList.contains('ag-cloak-model-menu'),
+        })""")
+        check("Fiber-unavailable switch never clicks trigger to pop menu and shows manual guidance toast",
+              no_popup_state["triggerClicks"] == 0
+              and not no_popup_state["cloaked"]
+              and "手动" in no_popup_state["toastText"],
+              no_popup_state)
 
         # 9. Hot-upgrade clean disposal
         page.evaluate("() => window.__agUiDispose?.()")

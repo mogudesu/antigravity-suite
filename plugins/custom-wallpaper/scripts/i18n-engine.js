@@ -97,6 +97,9 @@
     'New Conversation': '新建对话',
     'Automations': '自动化',
     'Customizations': '自定义配置',
+    'Hide snow': '隐藏雪景',
+    'Hide Seasonal Touches': '隐藏节日雪景装饰',
+    'Seasonal Touches': '节日雪景装饰',
     'Conversations': '对话',
     'Conversation': '对话',
     'Project': '项目',
@@ -234,6 +237,10 @@
     'Error Loading Models': '加载模型失败',
     'Toggle Model Selector': '切换模型选择器',
     'Local Checkout': '本地检出',
+    'New Worktree': '新建工作树',
+    'Create Worktree': '创建工作树',
+    'Worktrees are available for Git repositories': '仅 Git 仓库支持工作树',
+    'Worktrees are available for Git repositories.': '仅 Git 仓库支持工作树。',
     'Ask a quick question without interrupting the main conversation.': '在不打断主对话的情况下快速提问。',
     'Good Response': '回答不错',
     'Bad Response': '回答不佳',
@@ -314,6 +321,7 @@
     'Copy Config File Path': '复制配置文件路径',
     'Copy Conversation ID': '复制对话 ID',
     'Copy Conversation Markdown': '复制对话 Markdown',
+    'Copy Title': '复制标题',
     'Copy full URL to clipboard': '复制完整 URL',
     'Copy debug info': '复制调试信息',
     'Copy Trajectory ID': '复制轨迹 ID',
@@ -857,8 +865,22 @@
     'CAUTION': '注意'
   };
 
-  // Dynamic template rules (counts, durations, quota resets). Ordered: specific first.
+  function formatTimeGreeting(rawName) {
+    var name = String(rawName || '').trim();
+    if (!name) return '';
+    var hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) return '早安，' + name + ' · 今天从哪里开始？';
+    if (hour >= 12 && hour < 18) return '下午好，' + name + ' · 准备构建什么？';
+    if (hour >= 18 && hour < 23) return '晚上好，' + name + ' · 准备构建什么？';
+    return '夜深了，' + name + ' · 继续推进哪项灵感？';
+  }
+
+  // Dynamic template rules (greetings, counts, durations, quota resets). Ordered: specific first.
   var RULES = [
+    [/^Hey\s+(.+?),\s*what\s+should\s+we\s+build\s+today\??$/i, function (m, name) { return formatTimeGreeting(name); }],
+    [/^Welcome\s+back,\s*(.+?)[.!]\s*(?:Where\s+should\s+we\s+pick\s+up|What(?:'s|\s+is)\s+next|What\s+should\s+we\s+build\s+today)\??$/i, function (m, name) { return formatTimeGreeting(name); }],
+    [/^Good\s+to\s+see\s+you,\s*(.+?)[.!]\s*(?:What(?:'s|\s+is)\s+next|What\s+should\s+we\s+build\s+today|Where\s+should\s+we\s+pick\s+up)\??$/i, function (m, name) { return formatTimeGreeting(name); }],
+    [/^(?:Hi|Hello|Hey)\s+(.+?)[,!]\s*(?:What\s+(?:would\s+you\s+like\s+to|shall\s+we|can\s+we)\s+build(?:\s+today)?|How\s+can\s+I\s+help(?:\s+today)?)\??$/i, function (m, name) { return formatTimeGreeting(name); }],
     [/^See all \((\d+)\)$/i, '查看全部 ($1)'],
     [/^See less$/i, '收起'],
     [/^Skills \((\d+)\)$/i, '技能 ($1)'],

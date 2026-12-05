@@ -223,14 +223,15 @@
   }, true);
 
   const timer = bus
-    ? bus.onTick("resource-actions", 1500, () => {
+    ? bus.onTick("resource-actions", 4500, () => {
         scanMenus();
         decorateSettingsSkills();
       })
     : setInterval(() => {
+        if (document.hidden) return;
         scanMenus();
         decorateSettingsSkills();
-      }, 1500);
+      }, 4500);
 
   function dispose() {
     if (observer) observer.disconnect();

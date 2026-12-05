@@ -10,6 +10,9 @@ const { execFile, spawn } = require('child_process');
 const CDP_FLAG = '--remote-debugging-port=0';
 const CDP_SWITCH_RE = /--remote-debugging-port(?:=\d+|\s+\d+|=0)?(?:\s|$)/i;
 const CDP_ARG_PRESENT_RE = /--remote-debugging-port\b/i;
+const STARLIGHT_SHORTCUT_NAME = 'Antigravity 星夜版.lnk';
+const STARLIGHT_LAUNCH_VBS = path.join(__dirname, 'starlight-launch.vbs');
+const STARLIGHT_LAUNCH_JS = path.join(__dirname, 'starlight-launch.js');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -232,8 +235,9 @@ async function listAntigravityShortcuts(shortcutDirs) {
     return rows.map((row) => {
       const target = String(row?.target || '');
       const args = String(row?.arguments || '');
-      const managed = isManagedShortcutTarget(target, detectedExe);
-      const hasCdpFlag = CDP_ARG_PRESENT_RE.test(args);
+      const isStarlightLauncher = /starlight-launch\.vbs/i.test(args) || /starlight-launch\.js/i.test(args);
+      const managed = !isStarlightLauncher && isManagedShortcutTarget(target, detectedExe);
+      const hasCdpFlag = isStarlightLauncher || CDP_ARG_PRESENT_RE.test(args);
       return {
         path: String(row?.path || ''),
         exists: Boolean(row?.exists),
@@ -241,6 +245,7 @@ async function listAntigravityShortcuts(shortcutDirs) {
         arguments: args,
         managed,
         hasCdpFlag,
+        isStarlightLauncher,
       };
     });
   } catch {
@@ -248,10 +253,15 @@ async function listAntigravityShortcuts(shortcutDirs) {
   }
 }
 
+function needsShortcutRepair(item) {
+  // Keep custom arguments on the native executable.
+  return item.managed && (!item.hasCdpFlag || item.arguments.trim() === CDP_FLAG);
+}
+
 async function ensureShortcutsCdp({ dryRun = false, shortcutDirs } = {}) {
   const isDryRun = Boolean(dryRun);
   const initialShortcuts = await listAntigravityShortcuts(shortcutDirs);
-  const candidates = initialShortcuts.filter((item) => item.managed && !item.hasCdpFlag);
+  const candidates = initialShortcuts.filter(needsShortcutRepair);
   const candidatePaths = candidates.map((item) => item.path);
 
   if (candidatePaths.length === 0) {
@@ -290,9 +300,15 @@ async function ensureShortcutsCdp({ dryRun = false, shortcutDirs } = {}) {
     '  try {',
     '    $sc = $shell.CreateShortcut($lnkPath)',
     '    $cur = [string]$sc.Arguments',
-    '    if ($cur -match "--remote-debugging-port\\b") { continue }',
-    '    $next = if ([string]::IsNullOrWhiteSpace($cur)) { $flag } else { $cur.Trim() + " " + $flag }',
-    '    $sc.Arguments = $next',
+    '    if ($cur.Trim() -match "^(--remote-debugging-port=0)?$") {',
+    '      if (-not $sc.IconLocation -or $sc.IconLocation -eq ",0") { $sc.IconLocation = $sc.TargetPath + ",0" }',
+    '      $sc.TargetPath = Join-Path $env:SystemRoot "System32\\wscript.exe"',
+    '      $sc.Arguments = $env:AG_LAUNCH_ARGS',
+    '      if ($env:AG_PLUGIN_DIR) { $sc.WorkingDirectory = $env:AG_PLUGIN_DIR }',
+    '      $sc.WindowStyle = 7',
+    '    } elseif ($cur -notmatch "--remote-debugging-port\\b") {',
+    '      $sc.Arguments = $cur.Trim() + " " + $flag',
+    '    } else { continue }',
     '    $sc.Save()',
     '    $repaired.Add($lnkPath)',
     '  } catch {',
@@ -308,6 +324,8 @@ async function ensureShortcutsCdp({ dryRun = false, shortcutDirs } = {}) {
     const stdout = await runPowerShellEncoded(psRepair, {
       AG_REPAIR_PATHS_JSON: JSON.stringify(candidatePaths),
       AG_CDP_FLAG: CDP_FLAG,
+      AG_LAUNCH_ARGS: `//B //Nologo "${STARLIGHT_LAUNCH_VBS}"`,
+      AG_PLUGIN_DIR: path.resolve(__dirname, '..'),
     });
     const parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim() || '{}');
     repairedPaths = Array.isArray(parsed.repaired) ? parsed.repaired : (parsed.repaired ? [parsed.repaired] : []);
@@ -329,6 +347,114 @@ async function ensureShortcutsCdp({ dryRun = false, shortcutDirs } = {}) {
       ? `已修复 ${repairedPaths.length} 个 Antigravity 快捷方式（${CDP_FLAG}）`
       : `部分快捷方式修复失败：${errors.join('; ')}`,
   };
+}
+
+async function ensureStarlightLauncherShortcut({ dryRun = false, targetDir, exePath } = {}) {
+  const isDryRun = Boolean(dryRun);
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      dryRun: isDryRun,
+      error: 'unsupported-platform',
+      message: '星夜版无闪启动快捷方式仅支持 Windows 平台',
+    };
+  }
+  const detectedExe = exePath ? path.resolve(String(exePath)) : findAntigravityExe();
+  const pluginDir = path.resolve(__dirname, '..');
+  const vbsPath = STARLIGHT_LAUNCH_VBS;
+  const wscriptPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+  const shortcutArgs = `//B //Nologo "${vbsPath}"`;
+  const iconLocation = detectedExe ? `${detectedExe},0` : `${wscriptPath},0`;
+
+  if (!fs.existsSync(vbsPath) || !fs.existsSync(STARLIGHT_LAUNCH_JS)) {
+    return {
+      ok: false,
+      dryRun: isDryRun,
+      error: 'launcher-missing',
+      message: '未找到 starlight-launch.js / starlight-launch.vbs 启动脚本',
+    };
+  }
+
+  let resolvedDir = targetDir ? path.resolve(String(targetDir)) : '';
+  if (!resolvedDir) {
+    try {
+      const desktopOut = await runPowerShellEncoded('[Console]::Out.Write([Environment]::GetFolderPath("Desktop"))');
+      resolvedDir = String(desktopOut || '').replace(/^\uFEFF/, '').trim();
+    } catch {
+      resolvedDir = path.join(getHomeDir(), 'Desktop');
+    }
+  }
+  const shortcutPath = path.join(resolvedDir, STARLIGHT_SHORTCUT_NAME);
+  const existedBefore = fs.existsSync(shortcutPath);
+
+  if (isDryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      created: !existedBefore,
+      updated: existedBefore,
+      shortcutPath,
+      targetPath: wscriptPath,
+      arguments: shortcutArgs,
+      workingDirectory: pluginDir,
+      iconLocation,
+      exePath: detectedExe,
+      message: existedBefore
+        ? `Dry-run: 将更新「Antigravity 星夜版」快捷方式（${shortcutPath}）`
+        : `Dry-run: 将创建「Antigravity 星夜版」快捷方式（${shortcutPath}）`,
+    };
+  }
+
+  const psCreate = [
+    '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$dir = Split-Path -Parent $env:AG_SL_LNK',
+    'if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
+    '$shell = New-Object -ComObject WScript.Shell',
+    '$sc = $shell.CreateShortcut($env:AG_SL_LNK)',
+    '$sc.TargetPath = $env:AG_SL_TARGET',
+    '$sc.Arguments = $env:AG_SL_ARGS',
+    '$sc.WorkingDirectory = $env:AG_SL_CWD',
+    '$sc.IconLocation = $env:AG_SL_ICON',
+    '$sc.Description = "Antigravity 星夜版（无闪启动 + 自动点亮星夜界面）"',
+    '$sc.WindowStyle = 7',
+    '$sc.Save()',
+    '[PSCustomObject]@{ ok = $true; path = $env:AG_SL_LNK; target = [string]$sc.TargetPath; arguments = [string]$sc.Arguments; icon = [string]$sc.IconLocation } | ConvertTo-Json -Compress',
+  ].join('\n');
+
+  try {
+    const stdout = await runPowerShellEncoded(psCreate, {
+      AG_SL_LNK: shortcutPath,
+      AG_SL_TARGET: wscriptPath,
+      AG_SL_ARGS: shortcutArgs,
+      AG_SL_CWD: pluginDir,
+      AG_SL_ICON: iconLocation,
+    });
+    const parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim() || '{}');
+    return {
+      ok: Boolean(parsed.ok),
+      dryRun: false,
+      created: !existedBefore,
+      updated: existedBefore,
+      shortcutPath,
+      targetPath: String(parsed.target || wscriptPath),
+      arguments: String(parsed.arguments || shortcutArgs),
+      workingDirectory: pluginDir,
+      iconLocation: String(parsed.icon || iconLocation),
+      exePath: detectedExe,
+      message: existedBefore
+        ? `已更新「Antigravity 星夜版」无闪启动快捷方式（保留原图标）`
+        : `已生成「Antigravity 星夜版」无闪启动快捷方式（保留原图标）`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      dryRun: false,
+      shortcutPath,
+      error: error?.message || String(error),
+      message: `生成「Antigravity 星夜版」快捷方式失败：${error?.message || error}`,
+    };
+  }
 }
 
 function fetchTargetsJson(port, timeoutMs = 800) {
@@ -371,8 +497,9 @@ function fetchTargetsJson(port, timeoutMs = 800) {
 function isIdeWorkbenchPage(target) {
   if (!target || target.type !== 'page') return false;
   const url = String(target.url || '');
-  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(url)) return false;
-  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(url)) return false;
+  const base = url.split(/[?#]/, 1)[0];
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(base)) return false;
+  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(base)) return false;
   return true;
 }
 
@@ -384,7 +511,7 @@ async function probeCdp(portFile) {
     listAntigravityShortcuts(),
   ]);
 
-  const shortcutsNeedRepair = shortcuts.some((s) => s.managed && !s.hasCdpFlag);
+  const shortcutsNeedRepair = shortcuts.some(needsShortcutRepair);
   const exePath = proc.exePath || findAntigravityExe();
   const targetList = Array.isArray(targets) ? targets : null;
   const targetCount = targetList ? targetList.length : 0;
@@ -570,16 +697,9 @@ async function runRelaunchWorker(delayArg, exeArg) {
     }
   }
 
-  const cleanEnv = buildCleanEnv(true);
+  // Use the same first-frame and readiness checks as the desktop shortcut.
+  return require('./starlight-launch').launchStarlight({ exePath });
 
-  const child = spawn(exePath, [CDP_FLAG], {
-    detached: true,
-    stdio: 'ignore',
-    cwd: path.dirname(exePath),
-    env: cleanEnv,
-  });
-  child.unref();
-  await sleep(200);
 }
 
 async function runCli(argv) {
@@ -590,11 +710,15 @@ async function runCli(argv) {
   }
 
   const dryRun = argv.includes('--dry-run');
+  const dirFlagIdx = argv.indexOf('--dir');
+  const targetDir = dirFlagIdx >= 0 && dirFlagIdx + 1 < argv.length ? argv[dirFlagIdx + 1] : undefined;
   let output;
   if (cmd === 'status') {
     output = await probeCdp();
   } else if (cmd === 'repair-shortcuts') {
     output = await ensureShortcutsCdp({ dryRun });
+  } else if (cmd === 'create-starlight-shortcut') {
+    output = await ensureStarlightLauncherShortcut({ dryRun, targetDir });
   } else if (cmd === 'relaunch') {
     output = await relaunchWithCdp({ dryRun });
   } else {
@@ -618,11 +742,15 @@ if (require.main === module) {
 
 module.exports = {
   CDP_FLAG,
+  STARLIGHT_SHORTCUT_NAME,
+  STARLIGHT_LAUNCH_VBS,
+  STARLIGHT_LAUNCH_JS,
   getDevToolsPort,
   findAntigravityExe,
   inspectAntigravityProcess,
   listAntigravityShortcuts,
   ensureShortcutsCdp,
+  ensureStarlightLauncherShortcut,
   probeCdp,
   relaunchWithCdp,
 };

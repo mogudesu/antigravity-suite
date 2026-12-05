@@ -1,23 +1,37 @@
 #!/usr/bin/env node
-/* Startup injector for Antigravity updates/restarts. */
+/* Startup & watchdog injector for Antigravity launches, updates, and post-edit reloads. */
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const { spawnSync } = require('child_process');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
-const APPLY_JS = path.join(__dirname, 'apply.js');
 const PORT_FILE = path.join(process.env.APPDATA || '', 'Antigravity', 'DevToolsActivePort');
+const applyMod = require('./apply');
+
+const IS_WATCH_MODE = process.argv.includes('--watch');
+const IS_BOOT_MODE = process.argv.includes('--boot') || !IS_WATCH_MODE;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function readPort() {
+function readExpectedUiVersion() {
   try {
-    return fs.readFileSync(PORT_FILE, 'utf8').split(/\r?\n/)[0].trim();
+    const uiSrc = fs.readFileSync(path.join(__dirname, 'ui-enhance.js'), 'utf8');
+    const match = uiSrc.match(/const\s+UI_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    return match ? match[1] : '';
   } catch (error) {
     return '';
+  }
+}
+
+function readPort() {
+  try {
+    const raw = fs.readFileSync(PORT_FILE, 'utf8').split(/\r?\n/)[0].trim();
+    const num = Number.parseInt(raw, 10);
+    return Number.isInteger(num) && num > 0 && num <= 65535 ? num : null;
+  } catch (error) {
+    return null;
   }
 }
 
@@ -38,7 +52,8 @@ function fetchTargets(port) {
       response.on('data', (chunk) => { body += chunk; });
       response.on('end', () => {
         try {
-          resolve(JSON.parse(body));
+          const parsed = JSON.parse(body);
+          resolve(Array.isArray(parsed) ? parsed : []);
         } catch (error) {
           resolve([]);
         }
@@ -52,7 +67,7 @@ function fetchTargets(port) {
   });
 }
 
-function evaluate(wsUrl, expression) {
+function evaluate(wsUrl, expression, timeoutMs = 2500) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -70,7 +85,7 @@ function evaluate(wsUrl, expression) {
     const timer = setTimeout(() => {
       try { socket.close(); } catch (error) {}
       finish(null);
-    }, 4000);
+    }, timeoutMs);
     socket.onopen = () => {
       socket.send(JSON.stringify({
         id: 1,
@@ -100,73 +115,109 @@ function evaluate(wsUrl, expression) {
 function isMainIdePage(target) {
   if (!target || target.type !== 'page') return false;
   const u = String(target.url || '');
-  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(u)) return false;
-  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(u)) return false;
+  const base = u.split(/[?#]/, 1)[0];
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(base)) return false;
+  if (/sidecar|devtools|chrome-extension:|plugin:/i.test(base)) return false;
   return true;
 }
 
-async function inspectPage() {
-  const port = readPort();
-  if (!port) return null;
+async function inspectAllPages(port) {
   const targets = await fetchTargets(port);
-  const page = (Array.isArray(targets) ? targets : []).find(isMainIdePage);
-  if (!page || !page.webSocketDebuggerUrl) return null;
-  const state = await evaluate(page.webSocketDebuggerUrl, `(() => ({
-    ready: !!document.querySelector('.agy-shell') && !!document.querySelector('[data-testid="settings-button"]'),
-    ui: !!window.__agExtendedUiInstalled,
-    style: !!document.getElementById('antigravity-custom-bg-style')
-  }))()`);
-  return state;
+  const pages = targets.filter((t) => isMainIdePage(t) && t.webSocketDebuggerUrl);
+  if (!pages.length) return [];
+  const service = applyMod.readSidecarConnection();
+  return Promise.all(pages.map(async (page) => {
+    const state = await evaluate(page.webSocketDebuggerUrl, `(() => ({
+      ready: Boolean(document.body),
+      complete: document.readyState === 'complete',
+      shell: Boolean(document.querySelector('.agy-shell') || document.getElementById('antigravity.agentSidePanelInputBox')),
+      serviceCurrent: ${service
+        ? `window.__AG_SIDECAR_PORT === ${service.port} && window.__AG_STARLIGHT_TOKEN__ === ${JSON.stringify(service.token)}`
+        : 'true'},
+      ui: Boolean(window.__agExtendedUiInstalled),
+      uiVer: String(window.__agExtendedUiVersion || ''),
+      style: Boolean(document.getElementById('antigravity-custom-bg-style')),
+      veil: Boolean(window.__agBootVeilActive)
+    }))()`, 1800);
+    return {
+      id: page.id,
+      title: page.title || '',
+      wsUrl: page.webSocketDebuggerUrl,
+      state
+    };
+  }));
+}
+
+function isPageFullyUpToDate(entry, expectedUiVer) {
+  const s = entry && entry.state;
+  if (!s || !s.style || !s.ui || !s.serviceCurrent) return false;
+  if (expectedUiVer && s.uiVer !== expectedUiVer) return false;
+  return true;
 }
 
 async function main() {
   if (!isEnabled()) {
     process.stdout.write('{}\n');
-    process.exit(0);
+    return;
   }
-  const port = readPort();
-  if (!port) {
-    process.stderr.write('[Wallpaper] DevToolsActivePort not found. Antigravity v2.33+ may have started without --remote-debugging-port=0; use the Starlight Console to repair shortcuts or relaunch with CDP.\n');
-    process.stdout.write('{}\n');
-    process.exit(0);
-  }
-  const initialTargets = await fetchTargets(port);
-  const hasIdeTarget = Array.isArray(initialTargets) && initialTargets.some(isMainIdePage);
-  if (!hasIdeTarget) {
-    process.stdout.write('{}\n');
-    process.exit(0);
-  }
-  let appliedOnce = false;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const state = await inspectPage();
-    if (state && state.ready) {
-      if (state.ui && state.style) {
-        process.stdout.write('{}\n');
-        process.exit(0);
+
+  const expectedUiVer = readExpectedUiVersion();
+  const totalBudgetMs = IS_BOOT_MODE ? 18000 : 5000;
+  const noPortBudgetMs = IS_BOOT_MODE ? 10000 : 800;
+  const startedAt = Date.now();
+  let applyAttempts = 0;
+  const maxApplyAttempts = 3;
+
+  while (Date.now() - startedAt < totalBudgetMs) {
+    const elapsed = Date.now() - startedAt;
+    const port = readPort();
+    if (!port) {
+      if (elapsed >= noPortBudgetMs) {
+        process.stderr.write('[Wallpaper] DevToolsActivePort not found. Antigravity v2.33+ may have started without --remote-debugging-port=0; use the Starlight Console to repair shortcuts or relaunch with CDP.\n');
+        break;
       }
-      if (!appliedOnce) {
-        appliedOnce = true;
-        spawnSync(process.execPath, [APPLY_JS], {
-          cwd: PLUGIN_ROOT,
-          stdio: 'ignore',
-          timeout: 15000
-        });
-        await sleep(600);
-        const after = await inspectPage();
-        if (after && after.ui && after.style) {
-          process.stdout.write('{}\n');
-          process.exit(0);
-        }
-      }
+      await sleep(100);
+      continue;
+    }
+
+    const pages = await inspectAllPages(port);
+    if (!pages.length) {
+      if (IS_WATCH_MODE && elapsed > 1200) break;
+      await sleep(elapsed < 3000 ? 80 : 250);
+      continue;
+    }
+
+    if (pages.every((p) => isPageFullyUpToDate(p, expectedUiVer))) {
       break;
     }
-    await sleep(500);
+
+    const hasUnskinned = pages.some((p) => p.state && !p.state.style && !p.state.veil);
+    if (hasUnskinned) {
+      await applyMod.preVeilUnskinnedPages(port).catch(() => 0);
+    }
+
+    const anyBodyReady = pages.some((p) => p.state && p.state.ready);
+    if (anyBodyReady && applyAttempts < maxApplyAttempts) {
+      applyAttempts += 1;
+      try {
+        await applyMod.applyWallpaper({ reloadLegacy: false, preVeil: false });
+      } catch (error) {
+        process.stderr.write('[Wallpaper] Autostart apply attempt failed: ' + (error?.message || error) + '\n');
+      }
+      await sleep(250);
+      const afterPages = await inspectAllPages(port);
+      if (afterPages.length && afterPages.every((p) => isPageFullyUpToDate(p, expectedUiVer))) {
+        break;
+      }
+    }
+
+    await sleep(elapsed < 3000 ? 100 : 300);
   }
+
   process.stdout.write('{}\n');
-  process.exit(0);
 }
 
-main().catch(() => {
-  try { process.stdout.write('{}\n'); } catch {}
-  process.exit(0);
+main().catch((error) => {
+  process.stderr.write('[Wallpaper] Autostart failed: ' + error.message + '\n');
+  process.exitCode = 1;
 });

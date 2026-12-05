@@ -6,14 +6,18 @@ Antigravity Native Sidecar Server for Wallpaper & Visual Theme Manager
 
 import os
 import re
+import copy
 import hmac
+import stat
 import sys
 import json
 import time
+import queue
 import base64
 import shutil
 import atexit
 import secrets
+import datetime
 import tempfile
 import threading
 import subprocess
@@ -48,6 +52,21 @@ SIDECAR_TOKEN = secrets.token_urlsafe(24)
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_WALLPAPER_BYTES = 25 * 1024 * 1024
+MAX_VIDEO_WALLPAPER_BYTES = 150 * 1024 * 1024
+WALLPAPER_VIDEO_EXTS = ("mp4", "webm", "mov", "m4v")
+WALLPAPER_IMAGE_EXTS = ("webp", "png", "jpg", "jpeg", "gif")
+WALLPAPER_ALL_EXTS = WALLPAPER_VIDEO_EXTS + WALLPAPER_IMAGE_EXTS
+WALLPAPER_EXT_BY_MIME = {
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/gif": "gif",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "video/x-m4v": "m4v",
+}
 
 AGY_DIR = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or os.path.expanduser(r"~\.gemini\antigravity")
 DEVTOOLS_PORT_FILE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming"), "Antigravity", "DevToolsActivePort")
@@ -71,8 +90,42 @@ LEGACY_BACKUP = os.path.join(LEGACY_I18N_DIR, "AntigravityChinesePlugin.lnk.reti
 BRAIN_DIR = os.path.join(AGY_DIR, "brain")
 CASCADE_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 TASK_ITEM_RE = re.compile(r"^\s*[-*]\s*`?\[([ xX/\-])\]`?\s+(.+?)\s*$")
+TASK_HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+?)\s*$")
+TRAJECTORY_RANGES = {"7d": 7 * 86400, "30d": 30 * 86400, "all": None}
+HEATMAP_DAYS = 210
+TRAJ_CACHE_TTL = 20.0
+MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+DEFAULT_TRAJECTORY_LIMIT = 50
+MAX_TRAJECTORY_LIMIT = 200
 _telemetry_lock = threading.Lock()
 _telemetry_cache = {}
+_traj_lock = threading.Lock()
+_traj_cache = {}
+
+SIDECAR_CACHE_DIR = os.path.join(
+    AGY_DIR, "sidecar_data", "antigravity-custom-wallpaper", "wallpaper_panel", "data", "cache"
+)
+PLUGIN_CACHE_DIR = os.path.join(PLUGIN_DIR, ".cache")
+STALE_TMP_DIRS = (
+    os.path.join(PLUGIN_DIR, "config"),
+    os.path.join(PLUGIN_DIR, "scripts"),
+)
+STALE_TMP_MIN_AGE_SEC = 60.0
+PROTECTED_BASENAMES = frozenset({
+    "config.json",
+    "runtime.json",
+    ".sidecar-lock.json",
+    ".sidecar-token",
+    "update.json",
+    "update-state.json",
+    "prompts-custom.json",
+    "default-prompts.json",
+    "sidecar.log",
+    "app.asar",
+    "antigravity.exe",
+})
+PROTECTED_EXTENSIONS = (".db", ".db-shm", ".db-wal", ".asar", ".exe", ".py", ".js", ".json", ".md", ".log")
+STALE_TMP_RE = re.compile(r"\.tmp(?:-\d+)?$", re.I)
 
 _live_lock = threading.Lock()
 _live_process = None
@@ -398,10 +451,10 @@ def invalidate_cdp_cache():
 
 def cdp_bootstrap_command(args, timeout=15):
     """Run scripts/cdp-bootstrap.js and return its JSON result."""
-    if args and args[0] in ("repair-shortcuts", "relaunch"):
+    if args and args[0] in ("repair-shortcuts", "create-starlight-shortcut", "relaunch"):
         invalidate_cdp_cache()
     result = run_node_json(CDP_BOOTSTRAP_JS, args, timeout=timeout, label="cdp-bootstrap")
-    if args and args[0] in ("repair-shortcuts", "relaunch"):
+    if args and args[0] in ("repair-shortcuts", "create-starlight-shortcut", "relaunch"):
         invalidate_cdp_cache()
     return result
 
@@ -495,6 +548,7 @@ def load_config():
         "rightReadingOpacity": 0.94,
         "rightReadingFontSize": 14,
         "videoPreviewEnabled": True,
+        "hideHolidayDecor": True,
         "opacity": 0.72,
         "blur": 24,
         "darkTint": 0.42,
@@ -518,6 +572,8 @@ def load_config():
                 default_cfg.update(loaded)
         except Exception:
             pass
+    resolved_wp = _resolve_wallpaper_path_from_cfg(default_cfg)
+    default_cfg["wallpaperType"] = "video" if is_video_wallpaper_path(resolved_wp) else "image"
     return default_cfg
 
 
@@ -638,7 +694,7 @@ def merge_config(cfg, payload):
         cfg["language"] = payload["language"]
     for key in ("deepI18n", "translateAlerts", "runningRadar", "hideRadarWhenIdle", "quickCopyButton", "cursorParticles", "questChime",
                 "telemetryBar", "telemetryShowCost", "taskProgressBar", "quickGoalPill", "ambientClock",
-                "rightReadingEnabled", "videoPreviewEnabled"):
+                "rightReadingEnabled", "videoPreviewEnabled", "hideHolidayDecor"):
         if key in payload:
             cfg[key] = bool(payload[key])
     if isinstance(payload.get("rightReadingBg"), str) and HEX_RE.match(payload["rightReadingBg"].strip()):
@@ -702,6 +758,7 @@ def live_payload(cfg):
         "rightReadingOpacity": clamp_number(cfg.get("rightReadingOpacity", 0.94), 0.4, 1.0, 0.94),
         "rightReadingFontSize": clamp_number(cfg.get("rightReadingFontSize", 14), 12.0, 20.0, 14),
         "videoPreviewEnabled": bool(cfg.get("videoPreviewEnabled", True)),
+        "hideHolidayDecor": bool(cfg.get("hideHolidayDecor", True)),
         "opacity": cfg.get("opacity", 0.72),
         "blur": cfg.get("blur", 24),
         "darkTint": cfg.get("darkTint", 0.42),
@@ -713,7 +770,8 @@ def live_payload(cfg):
         "starEffectMode": cfg.get("starEffectMode", "orbit-meteor"),
         "starIntensity": cfg.get("starIntensity", 0.85),
         "meteorFrequency": cfg.get("meteorFrequency", 0.6),
-        "palette": cfg.get("palette") or {}
+        "palette": cfg.get("palette") or {},
+        "wallpaperType": cfg.get("wallpaperType", "image"),
     }
 
 
@@ -766,6 +824,49 @@ def push_live(cfg):
                 return False
 
 
+_sse_lock = threading.Lock()
+_sse_clients = set()
+_sse_stop_event = threading.Event()
+SSE_HEARTBEAT_SEC = 25.0
+
+
+def _register_sse_client():
+    q = queue.Queue(maxsize=32)
+    with _sse_lock:
+        _sse_clients.add(q)
+    return q
+
+
+def _unregister_sse_client(q):
+    with _sse_lock:
+        _sse_clients.discard(q)
+
+
+def broadcast_sse_config(cfg):
+    """Broadcast latest config JSON to all active SSE subscribers (zero-polling live preview)."""
+    if not isinstance(cfg, dict):
+        return 0
+    payload = f"event: config\ndata: {json.dumps(cfg, ensure_ascii=False)}\n\n".encode("utf-8")
+    with _sse_lock:
+        clients = list(_sse_clients)
+    delivered = 0
+    for q in clients:
+        try:
+            q.put_nowait(payload)
+            delivered += 1
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(payload)
+                delivered += 1
+            except queue.Full:
+                pass
+    return delivered
+
+
 def stop_live_daemon():
     global _live_process
     process = _live_process
@@ -807,7 +908,7 @@ def trigger_restore():
         print("[WallpaperSidecar] Restore error:", error, flush=True)
 
 
-def trigger_autostart():
+def trigger_autostart(mode="boot"):
     """Apply the theme once after the app/hub is ready.
 
     The previous SessionStart hook used a relative path and stopped working
@@ -817,26 +918,46 @@ def trigger_autostart():
     try:
         if not load_config().get("enabled", True):
             return
+        args = [node_bin(), AUTOSTART_JS]
+        if mode == "boot":
+            args.append("--boot")
+        elif mode == "watch":
+            args.append("--watch")
         subprocess.Popen(
-            [node_bin(), AUTOSTART_JS],
+            args,
             cwd=PLUGIN_DIR,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=no_window_flags(),
         )
-        print("[WallpaperSidecar] Autostart injector launched", flush=True)
+        print(f"[WallpaperSidecar] Autostart injector launched ({mode})", flush=True)
     except Exception as error:
         print("[WallpaperSidecar] Autostart error:", error, flush=True)
 
 
 def delayed_autostart():
-    time.sleep(3)
+    # 0s 延迟立即触发首轮抢注（autostart.js --boot 内部自适应轮询并第一时间挂载防闪遮罩）
+    trigger_autostart(mode="boot")
+    if os.name == "nt" and load_config().get("enabled", True):
+        # A direct EXE launch skips the desktop shortcut. The worker checks its
+        # own host ancestry and only hands off a fresh, argument-free launch.
+        try:
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                 os.path.join(SCRIPTS_DIR, "native-start.ps1"),
+                 "-SidecarPid", str(os.getpid()), "-NodePath", node_bin()],
+                cwd=PLUGIN_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=no_window_flags(),
+            )
+        except OSError as error:
+            print("[WallpaperSidecar] Native startup handoff unavailable:", error, flush=True)
+    # 快捷方式检查异步后置，绝不阻塞启动注入时序
+    time.sleep(2.5)
     if not devtools_page_available():
         try:
             cdp_bootstrap_command(["repair-shortcuts"])
         except Exception as error:
             print("[WallpaperSidecar] Shortcut repair skipped:", error, flush=True)
-    trigger_autostart()
 
 
 IDE_WORKBENCH_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost):\d+/", re.I)
@@ -847,7 +968,8 @@ def _is_ide_workbench_page(item):
     if not isinstance(item, dict) or item.get("type") != "page":
         return False
     url = str(item.get("url") or "")
-    return bool(IDE_WORKBENCH_URL_RE.match(url)) and not bool(IDE_EXCLUDED_URL_RE.search(url))
+    base = url.split("?", 1)[0].split("#", 1)[0]
+    return bool(IDE_WORKBENCH_URL_RE.match(base)) and not bool(IDE_EXCLUDED_URL_RE.search(base))
 
 
 def devtools_page_available():
@@ -868,14 +990,18 @@ def devtools_page_available():
 
 
 def theme_watchdog():
-    """应用重启/更新后，自动把已启用的主题重新注入新窗口。
+    """应用重启/更新/编辑重载后，自动把已启用的主题重新注入新窗口。
 
-    20s 是有意的：重载后若等到 120s 才注入，用户会看到一段没有壁纸的裸界面。
-    每轮成本只是 autostart.js 里一次极廉价的探测（主题已装就立刻退出），真正造成
-    卡顿的是过去十几个泄漏实例各自跑这个循环，那已由 .sidecar-lock.json 单实例锁解决。
+    启动初期采用短间隔 [3, 4, 5, 8]s 快速兜底，稳态回落至 12s。
+    每轮成本只是 autostart.js --watch 里一次极廉价的探测（版本一致且已装就 <50ms 退出），
+    并由 .sidecar-lock.json 单实例锁保证全局唯一。
     """
+    early_delays = (3, 4, 5, 8)
+    cycle = 0
     while True:
-        time.sleep(20)
+        delay = early_delays[cycle] if cycle < len(early_delays) else 12
+        cycle += 1
+        time.sleep(delay)
         _watch_state["last"] = time.time()
         try:
             if load_config().get("enabled", True) is False:
@@ -887,7 +1013,7 @@ def theme_watchdog():
             _watch_state["ran"] += 1
             _watch_state["lastRun"] = time.time()
             subprocess.run(
-                [node_bin(), AUTOSTART_JS],
+                [node_bin(), AUTOSTART_JS, "--watch"],
                 cwd=PLUGIN_DIR,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -899,18 +1025,28 @@ def theme_watchdog():
             _watch_state["error"] = str(error)
 
 
-def wallpaper_file():
-    cfg = load_config()
-    configured = cfg.get("wallpaperPath") or ""
+def is_video_wallpaper_path(path):
+    if not path:
+        return False
+    ext = os.path.splitext(str(path))[1].lower().lstrip(".")
+    return ext in WALLPAPER_VIDEO_EXTS
+
+
+def _resolve_wallpaper_path_from_cfg(cfg):
+    configured = (cfg or {}).get("wallpaperPath") or ""
     if configured:
         full = configured if os.path.isabs(configured) else os.path.join(PLUGIN_DIR, configured)
         if os.path.exists(full):
             return full
-    for ext in ("webp", "png", "jpg", "jpeg"):
+    for ext in WALLPAPER_ALL_EXTS:
         custom = os.path.join(PLUGIN_DIR, "assets", f"custom-wallpaper.{ext}")
         if os.path.exists(custom):
             return custom
     return WALLPAPER_PATH if os.path.exists(WALLPAPER_PATH) else None
+
+
+def wallpaper_file():
+    return _resolve_wallpaper_path_from_cfg(load_config())
 
 
 def content_type_for(path):
@@ -921,6 +1057,12 @@ def content_type_for(path):
         return "image/webp"
     if ext == ".gif":
         return "image/gif"
+    if ext in (".mp4", ".m4v"):
+        return "video/mp4"
+    if ext == ".webm":
+        return "video/webm"
+    if ext == ".mov":
+        return "video/quicktime"
     return "image/jpeg"
 
 
@@ -1085,14 +1227,16 @@ def control_status():
     }
 
 
+_legacy_lock = threading.Lock()
 _legacy_cache = {"at": 0.0, "data": []}
 
 
 def legacy_processes(force=False):
     # Get-CimInstance costs ~2s, and the panel calls this on every open.
     now = time.time()
-    if not force and now - _legacy_cache["at"] < 60:
-        return list(_legacy_cache["data"])
+    with _legacy_lock:
+        if not force and now - _legacy_cache["at"] < 60:
+            return list(_legacy_cache["data"])
     script = (
         "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "
         "'injector_zh\\.py|antigravity2\\.0-ChinesePlugin' } | "
@@ -1128,8 +1272,9 @@ def legacy_processes(force=False):
             pid = 0
         if pid > 0:
             result.append({"pid": pid, "name": name, "command": command})
-    _legacy_cache["at"] = now
-    _legacy_cache["data"] = list(result)
+    with _legacy_lock:
+        _legacy_cache["at"] = now
+        _legacy_cache["data"] = list(result)
     return result
 
 
@@ -1167,7 +1312,8 @@ def legacy_retire():
             shortcut_moved = True
         except Exception:
             pass
-    _legacy_cache["at"] = 0.0
+    with _legacy_lock:
+        _legacy_cache["at"] = 0.0
     status = legacy_status()
     status.update({"retired": retired, "shortcutMoved": shortcut_moved})
     return status
@@ -1441,21 +1587,131 @@ def telemetry_tasks(cascade_id):
         return {"exists": False, "doing": 0, "todo": 0, "done": 0, "total": 0, "items": []}
 
 
+def _utc_iso_from_ts(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(ts)))
+
+
+def _parse_iso_to_local_dt(ts_str):
+    if not isinstance(ts_str, str):
+        return None
+    raw = ts_str.strip()
+    if not raw:
+        return None
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(raw)
+    except Exception:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone()
+
+
+def _parse_iso_to_utc_ts(ts_str):
+    dt = _parse_iso_to_local_dt(ts_str)
+    if dt is None:
+        return None
+    return dt.timestamp()
+
+
+def _clean_user_title(content):
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        text = "\n".join(parts)
+    elif isinstance(content, str):
+        text = content
+    else:
+        return ""
+    text = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*", "", text, flags=re.I)
+    text = re.sub(r"</?USER_REQUEST>", "", text, flags=re.I)
+    for line in text.splitlines():
+        cleaned = re.sub(r"\s+", " ", line).strip()
+        if cleaned:
+            return cleaned[:120]
+    return ""
+
+
+def _extract_task_title(text):
+    for line in str(text or "").splitlines():
+        m = TASK_HEADING_RE.match(line)
+        if m:
+            heading = re.sub(r"\s+", " ", m.group(1)).strip()
+            if heading:
+                return heading[:120]
+    for line in str(text or "").splitlines():
+        m = TASK_ITEM_RE.match(line)
+        if m:
+            label = re.sub(r"\s+", " ", m.group(2)).strip()
+            if label:
+                return label[:120]
+    return ""
+
+
+def _regular_file_stat(path, root_dir):
+    if not path or not root_dir or os.path.islink(path):
+        return None
+    try:
+        real_root = os.path.realpath(root_dir)
+        real_path = os.path.realpath(path)
+        if real_path == real_root or not real_path.startswith(real_root + os.sep):
+            return None
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        return st
+    except OSError:
+        return None
+
+
 def telemetry_transcript_stats(cascade_id):
     if not CASCADE_RE.match(str(cascade_id or "")):
         return None
     path = os.path.join(BRAIN_DIR, cascade_id, ".system_generated", "logs", "transcript.jsonl")
-    try:
-        stat = os.stat(path)
-    except Exception:
+    st = _regular_file_stat(path, BRAIN_DIR)
+    if st is None:
         return None
-    signature = (stat.st_mtime_ns, stat.st_size)
+    signature = (st.st_mtime_ns, st.st_size)
     with _telemetry_lock:
         cached = _telemetry_cache.get(path)
         if cached and cached.get("signature") == signature:
             return cached.get("stats")
 
+    if st.st_size > MAX_TRANSCRIPT_BYTES:
+        stats = {
+            "turns": 0,
+            "plannerResponses": 0,
+            "steps": 0,
+            "tokens": {
+                "input": 0,
+                "cacheRead": 0,
+                "output": 0,
+                "total": 0,
+                "cacheHitRate": 0.0,
+            },
+            "toolCalls": 0,
+            "contextUsed": 0,
+            "updatedAt": _utc_iso_from_ts(st.st_mtime),
+            "transcriptSize": st.st_size,
+            "models": {},
+            "topModel": "",
+            "lastStatus": "",
+            "firstUserTitle": "",
+            "dayCounts": {},
+            "hourCounts": [0] * 24,
+            "oversized": True,
+        }
+        with _telemetry_lock:
+            _telemetry_cache[path] = {"signature": signature, "stats": stats}
+        return stats
+
     turns = 0
+    planner_responses = 0
     steps = 0
     input_tokens = 0
     cache_tokens = 0
@@ -1463,6 +1719,11 @@ def telemetry_transcript_stats(cascade_id):
     tool_calls = 0
     last_context_used = 0
     last_updated = ""
+    model_counts = {}
+    last_status = ""
+    first_user_title = ""
+    day_counts = {}
+    hour_counts = [0] * 24
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -1473,6 +1734,8 @@ def telemetry_transcript_stats(cascade_id):
                     row = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(row, dict):
+                    continue
                 kind = row.get("type")
                 if kind == "CHECKPOINT":
                     continue
@@ -1482,24 +1745,49 @@ def telemetry_transcript_stats(cascade_id):
                     steps = step_index + 1
                 if kind == "USER_INPUT":
                     turns += 1
+                    if not first_user_title:
+                        first_user_title = _clean_user_title(row.get("content"))
+                elif kind == "PLANNER_RESPONSE":
+                    planner_responses += 1
+                    last_context_used = _to_int(row.get("input_tokens")) + _to_int(row.get("cache_read_tokens"))
                 calls = row.get("tool_calls")
                 if isinstance(calls, list):
                     tool_calls += len(calls)
-                input_tokens += _to_int(row.get("input_tokens"))
-                cache_tokens += _to_int(row.get("cache_read_tokens"))
-                output_tokens += _to_int(row.get("output_tokens"))
-                if kind == "PLANNER_RESPONSE":
-                    last_context_used = _to_int(row.get("input_tokens")) + _to_int(row.get("cache_read_tokens"))
+                row_in = _to_int(row.get("input_tokens"))
+                row_cache = _to_int(row.get("cache_read_tokens"))
+                row_out = _to_int(row.get("output_tokens"))
+                input_tokens += row_in
+                cache_tokens += row_cache
+                output_tokens += row_out
+                model_val = row.get("model")
+                if isinstance(model_val, str) and model_val.strip():
+                    m = model_val.strip()
+                    model_counts[m] = model_counts.get(m, 0) + 1
+                status_val = row.get("status")
+                if isinstance(status_val, str) and status_val.strip():
+                    last_status = status_val.strip().upper()
                 created = row.get("created_at")
                 if isinstance(created, str) and created:
                     last_updated = created
+                    local_dt = _parse_iso_to_local_dt(created)
+                    if local_dt is not None:
+                        day_key = local_dt.strftime("%Y-%m-%d")
+                        bucket = day_counts.get(day_key)
+                        if bucket is None:
+                            bucket = {"count": 0, "tokens": 0}
+                            day_counts[day_key] = bucket
+                        bucket["count"] += 1
+                        bucket["tokens"] += row_in + row_cache + row_out
+                        hour_counts[local_dt.hour] += 1
     except Exception:
         return None
 
     total_tokens = input_tokens + cache_tokens + output_tokens
     cache_hit = (cache_tokens / (input_tokens + cache_tokens) * 100.0) if (input_tokens + cache_tokens) else 0.0
+    top_model = max(model_counts.items(), key=lambda kv: (kv[1], kv[0]))[0] if model_counts else ""
     stats = {
         "turns": turns,
+        "plannerResponses": planner_responses,
         "steps": steps,
         "tokens": {
             "input": input_tokens,
@@ -1511,7 +1799,13 @@ def telemetry_transcript_stats(cascade_id):
         "toolCalls": tool_calls,
         "contextUsed": last_context_used,
         "updatedAt": last_updated,
-        "transcriptSize": stat.st_size,
+        "transcriptSize": st.st_size,
+        "models": model_counts,
+        "topModel": top_model,
+        "lastStatus": last_status,
+        "firstUserTitle": first_user_title,
+        "dayCounts": day_counts,
+        "hourCounts": hour_counts,
     }
     with _telemetry_lock:
         _telemetry_cache[path] = {"signature": signature, "stats": stats}
@@ -1562,6 +1856,392 @@ def telemetry_session(cascade_id, model=""):
         "transcriptSize": stats["transcriptSize"],
     }
     return result
+
+
+def _empty_trajectories_response(range_key, available, heatmap_buckets=None):
+    return {
+        "ok": True,
+        "available": bool(available),
+        "source": "brain_dir",
+        "range": range_key,
+        "summary": {
+            "totalTrajectories": 0,
+            "activeCount": 0,
+            "totalTokens": 0,
+            "totalMessages": 0,
+            "topModel": "",
+            "dailyBuckets": [],
+            "heatmapBuckets": list(heatmap_buckets) if heatmap_buckets else [],
+            "activeStreakDays": 0,
+            "peakHour": None,
+        },
+        "trajectories": [],
+    }
+
+
+def telemetry_trajectories(range_key="7d", limit=DEFAULT_TRAJECTORY_LIMIT, force=False):
+    if range_key not in TRAJECTORY_RANGES:
+        range_key = "7d"
+    limit = max(1, min(MAX_TRAJECTORY_LIMIT, int(limit)))
+    if not BRAIN_DIR or os.path.islink(BRAIN_DIR) or not os.path.isdir(BRAIN_DIR):
+        return _empty_trajectories_response(range_key, False)
+
+    real_brain = os.path.realpath(BRAIN_DIR)
+    now = time.time()
+    cache_key = (real_brain, range_key, limit)
+    if not force:
+        with _traj_lock:
+            cached = _traj_cache.get(cache_key)
+            if cached is not None and (now - cached["at"]) < TRAJ_CACHE_TTL:
+                return copy.deepcopy(cached["data"])
+
+    window_secs = TRAJECTORY_RANGES[range_key]
+    cutoff_ts = (now - window_secs) if window_secs is not None else None
+    cutoff_date_str = (
+        datetime.datetime.fromtimestamp(cutoff_ts).astimezone().strftime("%Y-%m-%d")
+        if cutoff_ts is not None
+        else None
+    )
+    heatmap_window_secs = HEATMAP_DAYS * 86400
+    scan_window_secs = (max(window_secs, heatmap_window_secs) + 86400) if window_secs is not None else None
+    today = datetime.datetime.now().astimezone().date()
+    heatmap_start_str = (today - datetime.timedelta(days=HEATMAP_DAYS - 1)).strftime("%Y-%m-%d")
+
+    any_valid_dir_found = False
+    matched = []
+    heatmap_map = {}
+    try:
+        with os.scandir(BRAIN_DIR) as it:
+            entries = list(it)
+    except OSError:
+        return _empty_trajectories_response(range_key, False)
+
+    for entry in entries:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        cid = entry.name
+        if not CASCADE_RE.match(cid):
+            continue
+        real_entry = os.path.realpath(entry.path)
+        if real_entry == real_brain or not real_entry.startswith(real_brain + os.sep):
+            continue
+
+        task_path = os.path.join(real_entry, "task.md")
+        tr_path = os.path.join(real_entry, ".system_generated", "logs", "transcript.jsonl")
+        task_stat = _regular_file_stat(task_path, real_entry)
+        tr_stat = _regular_file_stat(tr_path, real_entry)
+        if task_stat is None and tr_stat is None:
+            continue
+
+        any_valid_dir_found = True
+        file_updated_ts = max(s.st_mtime for s in (task_stat, tr_stat) if s is not None)
+        if scan_window_secs is not None and (now - file_updated_ts) > scan_window_secs:
+            continue
+
+        if task_stat is not None:
+            try:
+                with open(task_path, "r", encoding="utf-8", errors="replace") as f:
+                    task_text = f.read(512 * 1024)
+            except OSError:
+                task_text = ""
+            tasks = parse_task_markdown(task_text)
+            task_title = _extract_task_title(task_text)
+            has_task = True
+        else:
+            tasks = {"exists": False, "doing": 0, "todo": 0, "done": 0, "total": 0, "items": []}
+            task_title = ""
+            has_task = False
+
+        stats = telemetry_transcript_stats(cid) if tr_stat is not None else None
+        parsed_ts = _parse_iso_to_utc_ts(stats.get("updatedAt")) if stats else None
+        updated_ts = parsed_ts if parsed_ts is not None else file_updated_ts
+
+        steps = stats["steps"] if stats is not None else tasks["total"]
+        tokens = stats["tokens"]["total"] if stats is not None else 0
+
+        # 独立聚合近 210 天（30 周）热力图数据，不受 7d / 30d 过滤窗口截断
+        day_counts = (stats.get("dayCounts") or {}) if stats else {}
+        if day_counts:
+            for day_key, dinfo in day_counts.items():
+                if day_key < heatmap_start_str:
+                    continue
+                hb = heatmap_map.setdefault(day_key, {"date": day_key, "count": 0, "tokens": 0})
+                hb["count"] += int(dinfo.get("count") or 0)
+                hb["tokens"] += int(dinfo.get("tokens") or 0)
+        else:
+            day_key = datetime.datetime.fromtimestamp(updated_ts).astimezone().strftime("%Y-%m-%d")
+            if day_key >= heatmap_start_str:
+                hb = heatmap_map.setdefault(day_key, {"date": day_key, "count": 0, "tokens": 0})
+                hb["count"] += max(1, steps)
+                hb["tokens"] += tokens
+
+        if cutoff_ts is not None and updated_ts < cutoff_ts:
+            continue
+
+        last_status = (stats.get("lastStatus") if stats else "") or ""
+        top_model = (stats.get("topModel") if stats else "") or ""
+        first_user_title = (stats.get("firstUserTitle") if stats else "") or ""
+        title = task_title or first_user_title or cid[:8]
+
+        if last_status == "RUNNING" or tasks["doing"] > 0:
+            status = "active"
+        elif last_status == "ERROR" and tasks["doing"] == 0:
+            status = "error"
+        elif tasks["todo"] > 0 and tasks["doing"] == 0:
+            status = "pending"
+        elif last_status == "DONE" or (tasks["exists"] and tasks["done"] == tasks["total"] > 0) or steps > 0:
+            status = "completed"
+        else:
+            status = "unknown"
+
+        matched.append({
+            "sort_ts": updated_ts,
+            "stats": stats,
+            "item": {
+                "id": cid,
+                "title": title,
+                "status": status,
+                "updatedAt": _utc_iso_from_ts(updated_ts),
+                "stepCount": steps,
+                "tokens": tokens,
+                "model": top_model,
+                "hasTask": has_task,
+            },
+        })
+
+    if not any_valid_dir_found:
+        return _empty_trajectories_response(range_key, False)
+
+    heatmap_buckets = [heatmap_map[k] for k in sorted(heatmap_map.keys())]
+
+    if not matched:
+        resp = _empty_trajectories_response(range_key, True, heatmap_buckets=heatmap_buckets)
+        with _traj_lock:
+            _traj_cache[cache_key] = {"at": now, "data": resp}
+        return copy.deepcopy(resp)
+
+    total_trajectories = len(matched)
+    active_count = sum(1 for m in matched if m["item"]["status"] == "active")
+    total_tokens = sum(m["item"]["tokens"] for m in matched)
+    total_messages = sum(
+        (m["stats"]["turns"] + m["stats"].get("plannerResponses", 0))
+        for m in matched
+        if m["stats"]
+    )
+
+    agg_models = {}
+    bucket_map = {}
+    hour_totals = [0] * 24
+
+    for m in matched:
+        st = m["stats"]
+        if st:
+            for model_name, count in (st.get("models") or {}).items():
+                agg_models[model_name] = agg_models.get(model_name, 0) + int(count)
+            h_counts = st.get("hourCounts") or []
+            if len(h_counts) == 24:
+                for h in range(24):
+                    hour_totals[h] += int(h_counts[h])
+            day_counts = st.get("dayCounts") or {}
+            if day_counts:
+                for day_key, dinfo in day_counts.items():
+                    if cutoff_date_str is not None and day_key < cutoff_date_str:
+                        continue
+                    b = bucket_map.setdefault(day_key, {"date": day_key, "count": 0, "tokens": 0})
+                    b["count"] += int(dinfo.get("count") or 0)
+                    b["tokens"] += int(dinfo.get("tokens") or 0)
+                continue
+        local_dt = datetime.datetime.fromtimestamp(m["sort_ts"]).astimezone()
+        day_key = local_dt.strftime("%Y-%m-%d")
+        if cutoff_date_str is None or day_key >= cutoff_date_str:
+            b = bucket_map.setdefault(day_key, {"date": day_key, "count": 0, "tokens": 0})
+            b["count"] += max(1, m["item"]["stepCount"])
+            b["tokens"] += m["item"]["tokens"]
+
+    top_model = max(agg_models.items(), key=lambda kv: (kv[1], kv[0]))[0] if agg_models else ""
+    daily_buckets = [bucket_map[k] for k in sorted(bucket_map.keys())]
+
+    active_dates = {k for k, v in bucket_map.items() if v["count"] > 0}
+    yesterday = today - datetime.timedelta(days=1)
+    streak = 0
+    if today.strftime("%Y-%m-%d") in active_dates:
+        cursor = today
+    elif yesterday.strftime("%Y-%m-%d") in active_dates:
+        cursor = yesterday
+    else:
+        cursor = None
+    while cursor is not None and cursor.strftime("%Y-%m-%d") in active_dates:
+        streak += 1
+        cursor -= datetime.timedelta(days=1)
+
+    peak_hour = max(range(24), key=lambda h: hour_totals[h]) if sum(hour_totals) > 0 else None
+
+    matched.sort(key=lambda m: (m["sort_ts"], m["item"]["id"]), reverse=True)
+    trajectories = [m["item"] for m in matched[:limit]]
+
+    resp = {
+        "ok": True,
+        "available": True,
+        "source": "brain_dir",
+        "range": range_key,
+        "summary": {
+            "totalTrajectories": total_trajectories,
+            "activeCount": active_count,
+            "totalTokens": total_tokens,
+            "totalMessages": total_messages,
+            "topModel": top_model,
+            "dailyBuckets": daily_buckets,
+            "heatmapBuckets": heatmap_buckets,
+            "activeStreakDays": streak,
+            "peakHour": peak_hour,
+        },
+        "trajectories": trajectories,
+    }
+    with _traj_lock:
+        _traj_cache[cache_key] = {"at": now, "data": resp}
+    return copy.deepcopy(resp)
+
+
+def _estimate_json_bytes(obj):
+    try:
+        return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
+    except Exception:
+        return sys.getsizeof(obj)
+
+
+def _safe_unlink_if_allowed(path, root_dir, require_tmp_pattern=False, min_age_sec=0.0, now=None):
+    if not path or not root_dir or os.path.islink(path):
+        return False, 0
+    name = os.path.basename(path)
+    lower_name = name.lower()
+    if not name or lower_name in PROTECTED_BASENAMES:
+        return False, 0
+    if any(lower_name.endswith(ext) for ext in PROTECTED_EXTENSIONS):
+        return False, 0
+    if require_tmp_pattern and not STALE_TMP_RE.search(name):
+        return False, 0
+    try:
+        real_root = os.path.realpath(root_dir)
+        real_target = os.path.realpath(path)
+        if real_target == real_root or not real_target.startswith(real_root + os.sep):
+            return False, 0
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return False, 0
+        if min_age_sec > 0.0:
+            current = time.time() if now is None else now
+            if (current - st.st_mtime) < min_age_sec:
+                return False, 0
+        size = int(st.st_size)
+        os.unlink(real_target)
+        return True, size
+    except OSError:
+        return False, 0
+
+
+def telemetry_compact(cache_dirs=None, tmp_dirs=None, tmp_min_age_sec=None):
+    if cache_dirs is None:
+        cache_dirs = (PLUGIN_CACHE_DIR, SIDECAR_CACHE_DIR)
+    if tmp_dirs is None:
+        tmp_dirs = STALE_TMP_DIRS
+    if tmp_min_age_sec is None:
+        tmp_min_age_sec = STALE_TMP_MIN_AGE_SEC
+
+    mem_bytes = 0
+    with _telemetry_lock:
+        telemetry_entries = len(_telemetry_cache)
+        mem_bytes += sum(_estimate_json_bytes(k) + _estimate_json_bytes(v) for k, v in _telemetry_cache.items())
+        _telemetry_cache.clear()
+    with _traj_lock:
+        if _traj_cache:
+            mem_bytes += sum(_estimate_json_bytes(k) + _estimate_json_bytes(v) for k, v in _traj_cache.items())
+            _traj_cache.clear()
+
+    other_entries = 0
+    with _cdp_lock:
+        if _cdp_cache.get("data") is not None or _cdp_cache.get("at", 0.0) > 0.0:
+            other_entries += 1
+            mem_bytes += _estimate_json_bytes(_cdp_cache.get("data"))
+        _cdp_cache["at"] = 0.0
+        _cdp_cache["data"] = None
+
+    with _legacy_lock:
+        if _legacy_cache.get("data") or _legacy_cache.get("at", 0.0) > 0.0:
+            other_entries += 1
+            mem_bytes += _estimate_json_bytes(_legacy_cache.get("data"))
+        _legacy_cache["at"] = 0.0
+        _legacy_cache["data"] = []
+
+    cache_files_removed = 0
+    disk_bytes = 0
+    now = time.time()
+
+    for cache_dir in cache_dirs:
+        if not cache_dir or os.path.islink(cache_dir) or not os.path.isdir(cache_dir):
+            continue
+        real_root = os.path.realpath(cache_dir)
+        for dirpath, dirnames, filenames in os.walk(cache_dir, topdown=False, followlinks=False):
+            if os.path.islink(dirpath):
+                continue
+            real_dir = os.path.realpath(dirpath)
+            if real_dir != real_root and not real_dir.startswith(real_root + os.sep):
+                continue
+            for fname in filenames:
+                ok, size = _safe_unlink_if_allowed(
+                    os.path.join(dirpath, fname),
+                    cache_dir,
+                    require_tmp_pattern=False,
+                    min_age_sec=0.0,
+                    now=now,
+                )
+                if ok:
+                    cache_files_removed += 1
+                    disk_bytes += size
+            if real_dir != real_root:
+                try:
+                    if not os.listdir(real_dir):
+                        os.rmdir(real_dir)
+                except OSError:
+                    pass
+
+    for tmp_dir in tmp_dirs:
+        if not tmp_dir or os.path.islink(tmp_dir) or not os.path.isdir(tmp_dir):
+            continue
+        try:
+            with os.scandir(tmp_dir) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            ok, size = _safe_unlink_if_allowed(
+                entry.path,
+                tmp_dir,
+                require_tmp_pattern=True,
+                min_age_sec=float(tmp_min_age_sec),
+                now=now,
+            )
+            if ok:
+                cache_files_removed += 1
+                disk_bytes += size
+
+    return {
+        "ok": True,
+        "cleared": {
+            "telemetryCacheEntries": telemetry_entries,
+            "otherCacheEntries": other_entries,
+            "cacheFilesRemoved": cache_files_removed,
+            "bytesFreed": mem_bytes + disk_bytes,
+        },
+        "timestamp": _utc_iso_from_ts(now),
+    }
 
 
 class WallpaperHandler(BaseHTTPRequestHandler):
@@ -1619,7 +2299,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Starlight-Token, Authorization, Range")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Starlight-Token, X-Wallpaper-Filename, Authorization, Range")
             self.send_header("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Type")
             self.send_header("Access-Control-Allow-Private-Network", "true")
 
@@ -1690,6 +2370,59 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except Exception:
             return {}
+
+    def _serve_config_stream(self):
+        import select
+        import socket
+        client_q = _register_sse_client()
+        try:
+            self.send_response(200)
+            self._cors()
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+
+            initial_cfg = load_config()
+            initial_frame = f"event: config\ndata: {json.dumps(initial_cfg, ensure_ascii=False)}\n\n".encode("utf-8")
+            self.wfile.write(initial_frame)
+            self.wfile.flush()
+            last_write = time.monotonic()
+
+            while not _sse_stop_event.is_set():
+                try:
+                    frame = client_q.get(timeout=0.35)
+                except queue.Empty:
+                    if _sse_stop_event.is_set():
+                        break
+                    try:
+                        readable, _, errored = select.select([self.connection], [], [self.connection], 0)
+                        if errored:
+                            break
+                        if readable:
+                            peek = self.connection.recv(1, socket.MSG_PEEK)
+                            if not peek:
+                                break
+                    except OSError:
+                        break
+                    now_mono = time.monotonic()
+                    if now_mono - last_write >= SSE_HEARTBEAT_SEC:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        last_write = now_mono
+                    continue
+                if frame is None:
+                    break
+                self.wfile.write(frame)
+                self.wfile.flush()
+                last_write = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            _unregister_sse_client(client_q)
 
     def _serve_media(self, media_id, query_string, head_only=False):
         if not self._has_media_token(query_string):
@@ -1782,11 +2515,74 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             extra_headers={"Content-Security-Policy": csp},
         )
 
+    def _serve_wallpaper(self, query_string, head_only=False):
+        target = wallpaper_file()
+        if not target or not os.path.isfile(target):
+            self._json(404, {"ok": False, "error": "wallpaper not found"})
+            return
+        mime = content_type_for(target)
+        cache_hdr = "public, max-age=86400" if query_string else "no-store"
+        try:
+            with open(target, "rb") as fh:
+                total_size = os.fstat(fh.fileno()).st_size
+                range_status, byte_range = parse_single_byte_range(self.headers.get("Range"), total_size)
+                if range_status in ("invalid", "unsatisfiable"):
+                    self.send_response(416)
+                    self._cors()
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes */{total_size}")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if range_status == "range":
+                    start, end = byte_range
+                    length = end - start + 1
+                    status_code = 206
+                else:
+                    start = 0
+                    end = max(0, total_size - 1)
+                    length = total_size
+                    status_code = 200
+
+                self.send_response(status_code)
+                self._cors()
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Type", mime)
+                if status_code == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+                self.send_header("Cache-Control", cache_hdr)
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+
+                if head_only or length <= 0:
+                    return
+
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(MEDIA_STREAM_CHUNK, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        break
+                    remaining -= len(chunk)
+        except OSError as error:
+            self._json(500, {"ok": False, "error": f"wallpaper read error: {error}"})
+
     def do_HEAD(self):
         if not self._check_loopback_origin_and_host():
             return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path in ("/wallpaper", "/wallpaper.jpg"):
+            self._serve_wallpaper(parsed.query, head_only=True)
+            return
         if path == "/media-player.html":
             self._serve_media_player()
             return
@@ -1839,17 +2635,18 @@ class WallpaperHandler(BaseHTTPRequestHandler):
                 return
 
         if path in ("/wallpaper", "/wallpaper.jpg"):
-            target = wallpaper_file()
-            if target:
-                try:
-                    with open(target, "rb") as f:
-                        self._bytes(200, f.read(), content_type_for(target))
-                    return
-                except Exception:
-                    pass
+            self._serve_wallpaper(parsed.query, head_only=False)
+            return
 
         if path == "/api/health":
             self._json(200, {"ok": True, "port": self.server.server_address[1]})
+            return
+
+        if path == "/api/config/stream":
+            if not self._has_media_token(parsed.query):
+                self._json(403, {"ok": False, "error": "invalid or missing sidecar token"})
+                return
+            self._serve_config_stream()
             return
 
         if path.startswith("/api/"):
@@ -1956,6 +2753,28 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             self._json(200, telemetry_session(cascade_id, model))
             return
 
+        if path == "/api/telemetry/trajectories":
+            query = urllib.parse.parse_qs(parsed.query or "", keep_blank_values=True)
+            raw_range = (query.get("range") or [""])[0].strip().lower()
+            range_val = raw_range if raw_range else "7d"
+            if range_val not in TRAJECTORY_RANGES:
+                self._json(400, {"ok": False, "error": "invalid range; expected 7d, 30d, or all"})
+                return
+            raw_limit = (query.get("limit") or [""])[0].strip()
+            if not raw_limit:
+                limit_val = DEFAULT_TRAJECTORY_LIMIT
+            else:
+                try:
+                    limit_val = int(raw_limit)
+                except ValueError:
+                    self._json(400, {"ok": False, "error": "invalid limit"})
+                    return
+                limit_val = max(1, min(MAX_TRAJECTORY_LIMIT, limit_val))
+            raw_force = (query.get("force") or [""])[0].strip().lower()
+            force_val = raw_force in ("1", "true", "yes")
+            self._json(200, telemetry_trajectories(range_val, limit_val, force=force_val))
+            return
+
         if path == "/api/update/status":
             self._json(200, update_status())
             return
@@ -1975,6 +2794,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             payload = self._read_json()
             cfg = merge_config(load_config(), payload)
             save_config(cfg)
+            broadcast_sse_config(cfg)
             push_live(cfg)
             self._json(200, {"ok": True, "config": cfg})
             return
@@ -1982,6 +2802,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
         if path == "/api/live":
             payload = self._read_json()
             cfg = merge_config(load_config(), payload)
+            broadcast_sse_config(cfg)
             push_live(cfg)
             self._json(200, {"ok": True})
             return
@@ -2030,6 +2851,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             cfg = load_config()
             cfg["enabled"] = True
             save_config(cfg)
+            broadcast_sse_config(cfg)
             if devtools_page_available():
                 threading.Thread(target=trigger_apply, daemon=True).start()
                 self._json(200, {"ok": True, "cdpAvailable": True, "cdpState": "ready"})
@@ -2053,6 +2875,16 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             invalidate_cdp_cache()
             try:
                 data = cdp_bootstrap_command(["repair-shortcuts"])
+                invalidate_cdp_cache()
+                self._json(200, data)
+            except Exception as error:
+                self._json(500, {"ok": False, "error": str(error)})
+            return
+
+        if path == "/api/cdp/create-starlight-shortcut":
+            invalidate_cdp_cache()
+            try:
+                data = cdp_bootstrap_command(["create-starlight-shortcut"])
                 invalidate_cdp_cache()
                 self._json(200, data)
             except Exception as error:
@@ -2126,6 +2958,7 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             cfg = load_config()
             cfg["enabled"] = False
             save_config(cfg)
+            broadcast_sse_config(dict(cfg, enabled=False, opacity=0))
             threading.Thread(target=trigger_restore, daemon=True).start()
             self._json(200, {"ok": True})
             return
@@ -2202,43 +3035,127 @@ class WallpaperHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/wallpaper":
-            payload = self._read_json(limit=32 * 1024 * 1024)
-            data_url = payload.get("dataUrl") if isinstance(payload, dict) else None
-            if not isinstance(data_url, str) or "," not in data_url:
-                self._json(400, {"ok": False, "error": "missing dataUrl"})
-                return
-            header, encoded = data_url.split(",", 1)
-            mime = "image/jpeg"
-            if "image/png" in header:
-                mime = "image/png"
-            elif "image/webp" in header:
-                mime = "image/webp"
-            try:
-                raw = base64.b64decode(encoded, validate=True)
-            except Exception:
-                self._json(400, {"ok": False, "error": "invalid base64"})
-                return
-            if not raw or len(raw) > MAX_WALLPAPER_BYTES:
-                self._json(413, {"ok": False, "error": "image too large"})
-                return
-            ext = {"image/png": "png", "image/webp": "webp"}.get(mime, "jpg")
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             assets_dir = os.path.join(PLUGIN_DIR, "assets")
             os.makedirs(assets_dir, exist_ok=True)
-            for old_ext in ("jpg", "jpeg", "png", "webp"):
+            ext = ""
+            is_binary_upload = (
+                ctype.startswith("video/")
+                or ctype.startswith("image/")
+                or ctype == "application/octet-stream"
+            )
+            if is_binary_upload:
+                raw_name = urllib.parse.unquote(self.headers.get("X-Wallpaper-Filename") or "").strip()
+                name_ext = os.path.splitext(raw_name)[1].lower().lstrip(".")
+                if name_ext == "jpeg":
+                    name_ext = "jpg"
+                ext = WALLPAPER_EXT_BY_MIME.get(ctype, "")
+                if not ext and name_ext in WALLPAPER_ALL_EXTS:
+                    ext = name_ext
+                elif ext == "mp4" and name_ext == "m4v":
+                    ext = "m4v"
+                if ext not in WALLPAPER_ALL_EXTS:
+                    self.close_connection = True
+                    self._json(400, {"ok": False, "error": "不支持的壁纸格式（支持 PNG/JPG/WEBP/GIF 图片或 MP4/WEBM/MOV 视频）"})
+                    return
+                is_video = ext in WALLPAPER_VIDEO_EXTS
+                max_bytes = MAX_VIDEO_WALLPAPER_BYTES if is_video else MAX_WALLPAPER_BYTES
+                try:
+                    content_length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    content_length = 0
+                if content_length <= 0:
+                    self._json(400, {"ok": False, "error": "壁纸文件内容为空"})
+                    return
+                if content_length > max_bytes:
+                    self.close_connection = True
+                    limit_mb = int(max_bytes // (1024 * 1024))
+                    self._json(413, {"ok": False, "error": f"壁纸文件过大，上限为 {limit_mb}MB"})
+                    return
+                tmp_target = os.path.join(assets_dir, f".custom-wallpaper.{ext}.{os.getpid()}.{int(time.time() * 1000)}.tmp")
+                written = 0
+                try:
+                    with open(tmp_target, "wb") as fh:
+                        remaining = content_length
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(MEDIA_STREAM_CHUNK, remaining))
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            written += len(chunk)
+                            remaining -= len(chunk)
+                            if written > max_bytes:
+                                raise ValueError("payload-too-large")
+                    self._body_consumed = True
+                    if written <= 0:
+                        raise ValueError("empty-body")
+                    target = os.path.join(assets_dir, f"custom-wallpaper.{ext}")
+                    os.replace(tmp_target, target)
+                except ValueError as err:
+                    self.close_connection = True
+                    try:
+                        if os.path.exists(tmp_target):
+                            os.unlink(tmp_target)
+                    except Exception:
+                        pass
+                    if str(err) == "payload-too-large":
+                        self._json(413, {"ok": False, "error": "壁纸文件过大"})
+                    else:
+                        self._json(400, {"ok": False, "error": "壁纸上传不完整"})
+                    return
+                except OSError as error:
+                    try:
+                        if os.path.exists(tmp_target):
+                            os.unlink(tmp_target)
+                    except Exception:
+                        pass
+                    self._json(500, {"ok": False, "error": f"保存壁纸失败: {error}"})
+                    return
+            else:
+                payload = self._read_json(limit=36 * 1024 * 1024)
+                data_url = payload.get("dataUrl") if isinstance(payload, dict) else None
+                if not isinstance(data_url, str) or "," not in data_url:
+                    self._json(400, {"ok": False, "error": "missing dataUrl"})
+                    return
+                header, encoded = data_url.split(",", 1)
+                header_lower = header.lower()
+                mime = "image/jpeg"
+                for cand_mime in WALLPAPER_EXT_BY_MIME:
+                    if cand_mime in header_lower:
+                        mime = cand_mime
+                        break
+                ext = WALLPAPER_EXT_BY_MIME.get(mime, "jpg")
+                try:
+                    raw = base64.b64decode(encoded, validate=True)
+                except Exception:
+                    self._json(400, {"ok": False, "error": "invalid base64"})
+                    return
+                max_bytes = MAX_VIDEO_WALLPAPER_BYTES if ext in WALLPAPER_VIDEO_EXTS else MAX_WALLPAPER_BYTES
+                if not raw or len(raw) > max_bytes:
+                    self._json(413, {"ok": False, "error": "wallpaper too large"})
+                    return
+                target = os.path.join(assets_dir, f"custom-wallpaper.{ext}")
+                with open(target, "wb") as f:
+                    f.write(raw)
+
+            for old_ext in WALLPAPER_ALL_EXTS:
                 old_file = os.path.join(assets_dir, f"custom-wallpaper.{old_ext}")
                 if old_ext != ext and os.path.exists(old_file):
                     try:
                         os.unlink(old_file)
                     except Exception:
                         pass
-            target = os.path.join(assets_dir, f"custom-wallpaper.{ext}")
-            with open(target, "wb") as f:
-                f.write(raw)
+
+            wp_type = "video" if ext in WALLPAPER_VIDEO_EXTS else "image"
             cfg = load_config()
+            cfg["enabled"] = True
             cfg["wallpaperPath"] = f"assets/custom-wallpaper.{ext}"
+            cfg["wallpaperType"] = wp_type
             save_config(cfg)
+            rev_url = f"/wallpaper?v={int(time.time() * 1000)}"
+            broadcast_sse_config(dict(cfg, wallpaperUrl=rev_url, wallpaperType=wp_type))
             threading.Thread(target=trigger_apply, daemon=True).start()
-            self._json(200, {"ok": True, "path": cfg["wallpaperPath"], "url": "/wallpaper"})
+            self._json(200, {"ok": True, "path": cfg["wallpaperPath"], "url": rev_url, "wallpaperType": wp_type})
             return
 
         if path == "/api/mcp-profiles":
@@ -2286,6 +3203,14 @@ class WallpaperHandler(BaseHTTPRequestHandler):
                 "path": target,
                 "url": "/api/snapshot/" + urllib.parse.quote(name),
             })
+            return
+
+        if path == "/api/telemetry/compact":
+            payload = self._read_json()
+            if not isinstance(payload, dict):
+                self._json(400, {"ok": False, "error": "invalid json payload"})
+                return
+            self._json(200, telemetry_compact())
             return
 
         self._json(404, {"ok": False, "error": "not found"})

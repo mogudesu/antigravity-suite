@@ -1244,7 +1244,7 @@
     unsubMutation = bus.onMutation("media-preview", scheduleScan);
   }
   if (bus && typeof bus.onTick === "function") {
-    unsubTick = bus.onTick("media-preview", 1200, decorateRightPaneControls);
+    unsubTick = bus.onTick("media-preview", 4000, decorateRightPaneControls);
   }
   const fallbackObserver = bus ? null : new MutationObserver(scheduleScan);
   if (fallbackObserver && document.body) {

@@ -286,7 +286,7 @@ def main():
             # 2. Playwright UI E2E wired directly to the live ephemeral Python sidecar
             media_source = MEDIA_JS.read_text(encoding="utf-8")
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+                browser = p.chromium.launch(headless=True, **({"executable_path": os.environ["AG_TEST_CHROMIUM"]} if os.environ.get("AG_TEST_CHROMIUM") else {}))
                 context = browser.new_context(viewport={"width": 1360, "height": 840})
                 context.grant_permissions(["local-network-access"], origin="http://127.0.0.1:51426")
                 context.set_default_timeout(6000)

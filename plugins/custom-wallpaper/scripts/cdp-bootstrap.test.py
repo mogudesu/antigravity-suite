@@ -98,6 +98,7 @@ def read_shortcut_args(lnk_path):
         "$ProgressPreference = 'SilentlyContinue'",
         "$shell = New-Object -ComObject WScript.Shell",
         "$sc = $shell.CreateShortcut($env:TEST_LNK)",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
         "[Console]::Out.Write([string]$sc.Arguments)",
     ])
     encoded = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
@@ -288,7 +289,7 @@ def main():
 
         managed_lnk = tmp_path / "Antigravity.lnk"
         legacy_lnk = tmp_path / "Antigravity Legacy.lnk"
-        create_shortcut(managed_lnk, managed_exe, "")
+        create_shortcut(managed_lnk, managed_exe, "--remote-debugging-port=0")
         create_shortcut(legacy_lnk, legacy_exe, "")
 
         inline_js = (
@@ -319,7 +320,7 @@ def main():
             first_obj.get("ok") is True
             and first_obj.get("dryRun") is False
             and first_obj.get("repairedCount") == 1
-            and read_shortcut_args(managed_lnk) == "--remote-debugging-port=0"
+            and read_shortcut_args(managed_lnk) == f'//B //Nologo "{HERE / "starlight-launch.vbs"}"'
             and read_shortcut_args(legacy_lnk) == "",
             f"managed={read_shortcut_args(managed_lnk)!r} legacy={read_shortcut_args(legacy_lnk)!r}",
         )
@@ -328,15 +329,16 @@ def main():
             second_obj.get("ok") is True
             and second_obj.get("repairedCount") == 0
             and second_obj.get("repairedPaths") == []
-            and read_shortcut_args(managed_lnk) == "--remote-debugging-port=0",
+            and read_shortcut_args(managed_lnk) == f'//B //Nologo "{HERE / "starlight-launch.vbs"}"',
             f"second={second_obj}",
         )
 
     # 5. Verify server.py _is_ide_workbench_page, cdp-bootstrap delayMs=0, and ui.html formatCdpBannerMessage
     check(
-        "server.py _is_ide_workbench_page accepts workbench URLs and excludes sidecar/plugin/devtools",
+        "server.py _is_ide_workbench_page accepts workbench URLs (incl. ?tab=sidecar__ query) and excludes sidecar/plugin/devtools paths",
         srv_mod._is_ide_workbench_page({"type": "page", "url": "https://127.0.0.1:60829/"})
         and srv_mod._is_ide_workbench_page({"type": "page", "url": "http://localhost:5173/workbench"})
+        and srv_mod._is_ide_workbench_page({"type": "page", "url": "https://127.0.0.1:51833/c/4e85dd7f?project=abc&tab=sidecar__antigravity-custom-wallpaper"})
         and not srv_mod._is_ide_workbench_page({"type": "page", "url": "https://127.0.0.1:39290/sidecar"})
         and not srv_mod._is_ide_workbench_page({"type": "page", "url": "plugin://antigravity-custom-wallpaper"})
         and not srv_mod._is_ide_workbench_page({"type": "iframe", "url": "https://127.0.0.1:60829/"}),

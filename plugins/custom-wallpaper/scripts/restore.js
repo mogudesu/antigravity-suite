@@ -26,7 +26,11 @@ function restoreDefault() {
     res.on('data', chunk => data += chunk);
     res.on('end', () => {
       let targets = JSON.parse(data);
-      const isMainIdePage = (x) => x && x.type === 'page' && /^https:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(String(x.url || '')) && !/sidecar|devtools|chrome-extension:|plugin:/i.test(String(x.url || ''));
+      const isMainIdePage = (x) => {
+        if (!x || x.type !== 'page') return false;
+        const base = String(x.url || '').split(/[?#]/, 1)[0];
+        return /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(base) && !/sidecar|devtools|chrome-extension:|plugin:/i.test(base);
+      };
       const pages = (Array.isArray(targets) ? targets : []).filter(isMainIdePage);
       pages.forEach((page) => {
         const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -34,6 +38,7 @@ function restoreDefault() {
           const code = `
             (() => {
               try { window.__agStarlightBus?.dispose?.(); } catch (error) {}
+              try { window.__agWallpaperVideoDispose?.(); } catch (error) {}
               try { window.__agCursorParticlesDestroy?.(); } catch (error) {}
               try { window.__agI18n?.stop?.(); } catch (error) {}
               try { window.__agUiDispose?.(); } catch (error) {}
@@ -75,7 +80,7 @@ function restoreDefault() {
               document.querySelectorAll('.ag-skill-card, .ag-skill-grid').forEach((node) => {
                 node.classList.remove('ag-skill-card', 'ag-skill-grid');
               });
-              document.documentElement.classList.remove('ag-immersive', 'ag-immersive-awake', 'ag-customizations-page', 'ag-attachment-reordering', 'ag-prompt-sticky', 'ag-stars-off', 'ag-memory-open', 'ag-project-animating', 'ag-right-reading', 'ag-video-preview-disabled');
+              document.documentElement.classList.remove('ag-immersive', 'ag-immersive-awake', 'ag-customizations-page', 'ag-attachment-reordering', 'ag-prompt-sticky', 'ag-stars-off', 'ag-memory-open', 'ag-project-animating', 'ag-right-reading', 'ag-video-preview-disabled', 'ag-show-holiday-decor');
               document.querySelectorAll('.ag-project-row-enter, .ag-project-row-exit').forEach((node) => {
                 node.classList.remove('ag-project-row-enter', 'ag-project-row-exit');
               });

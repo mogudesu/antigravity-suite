@@ -52,8 +52,8 @@ const COMPONENTS = [
   { name: "antigravity-remote-mogu", zipBase: "antigravity-remote-mogu", nodeModules: true },
 ];
 
-const excludedDirs = new Set([".git", ".github", "dist", "snapshots", "__pycache__", ".venv"]);
-const excludedFiles = /(?:^|[\\/])(?:runtime\.json|update-state\.json|\.sidecar-lock\.json|\.sidecar-token|custom-wallpaper\.(?:jpg|jpeg|png|webp)|.*\.pyc|.*\.log|.*\.tmp|.*\.bak)$/i;
+const excludedDirs = new Set([".git", ".github", ".cache", "dist", "snapshots", "__pycache__", ".venv"]);
+const excludedFiles = /(?:^|[\\/])(?:runtime\.json|update-state\.json|\.sidecar-lock\.json|\.sidecar-token|custom-wallpaper\.(?:jpg|jpeg|png|webp|gif|mp4|webm|mov|m4v)|.*\.pyc|.*\.log|.*\.tmp|.*\.bak)$/i;
 
 function copyTreeSafe(sourceDir, targetDir, filterFn) {
   fs.mkdirSync(targetDir, { recursive: true });
@@ -92,7 +92,7 @@ function copyFilter(sourceRoot, includeNodeModules) {
     const rel = path.relative(sourceRoot, source);
     if (!rel) return true;
     const parts = rel.split(path.sep);
-    if (parts.some((part) => excludedDirs.has(part) || part.startsWith(".backup-"))) return false;
+    if (parts.some((part) => excludedDirs.has(part) || part.startsWith(".backup-") || part.startsWith("dist-") || part.startsWith("acceptance-"))) return false;
     if (!includeNodeModules && parts.includes("node_modules")) return false;
     if (excludedFiles.test(rel)) return false;
     return true;

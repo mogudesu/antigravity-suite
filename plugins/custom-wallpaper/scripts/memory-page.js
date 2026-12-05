@@ -1,11 +1,15 @@
 (() => {
   'use strict';
 
-  if (window.__agMemoryPageInstalled) {
+  const MEMORY_PAGE_VERSION = '1.1.0';
+  if (window.__agMemoryPageInstalled === MEMORY_PAGE_VERSION) {
     if (typeof window.__agEnsureMemoryPage === 'function') window.__agEnsureMemoryPage();
     return;
   }
-  window.__agMemoryPageInstalled = '1.0.0';
+  if (window.__agMemoryPageInstalled && typeof window.__agMemoryDispose === 'function') {
+    try { window.__agMemoryDispose(); } catch (error) {}
+  }
+  window.__agMemoryPageInstalled = MEMORY_PAGE_VERSION;
 
   const SIDECAR = 'http://127.0.0.1:' + (window.__AG_SIDECAR_PORT || 39290);
   const FILES = [
@@ -41,7 +45,8 @@
     pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5h8v5l1.8 2.2v1.4H6.2v-1.4L8 9.5v-5Z"/><path d="M12 13.2v6.3"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>',
     drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5.5" width="17" height="6" rx="2"/><rect x="3.5" y="12.5" width="17" height="6" rx="2"/><path d="M7 8.5h.01M7 15.5h.01"/></svg>',
-    nav: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 2.8v2.2M15 2.8v2.2M9 19v2.2M15 19v2.2M2.8 9h2.2M2.8 15h2.2M19 9h2.2M19 15h2.2"/><path d="m12 8.5.8 2.1 2.2.1-1.7 1.35.6 2.15L12 12.9l-1.9 1.3.6-2.15L9 10.7l2.2-.1.8-2.1Z"/></svg>'
+    nav: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 2.8v2.2M15 2.8v2.2M9 19v2.2M15 19v2.2M2.8 9h2.2M2.8 15h2.2M19 9h2.2M19 15h2.2"/><path d="m12 8.5.8 2.1 2.2.1-1.7 1.35.6 2.15L12 12.9l-1.9 1.3.6-2.15L9 10.7l2.2-.1.8-2.1Z"/></svg>',
+    pluginsFallback: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3.2"/></svg>'
   };
 
   const state = {
@@ -720,12 +725,33 @@
 
   function ensureNav() {
     if (!document.body) return;
-    const link = document.querySelector('.bg-sidebar a[href="/customizations"]') ||
+    const link = document.querySelector('.bg-sidebar a[href="/customizations"], .bg-sidebar [data-testid="plugins-button"]') ||
       Array.from(document.querySelectorAll('.bg-sidebar a'))
-        .find((node) => (node.textContent || '').trim() === '自定义配置');
+        .find((node) => {
+          const text = (node.textContent || '').trim();
+          return text === '自定义配置' || text === '插件' || text === 'Plugins' || text === 'Customizations';
+        });
     if (!link) return;
-    const group = link.parentElement;
-    if (!group) return;
+    // 新版 Antigravity 将插件按钮包裹在横向 flex-row（div.group/plugin-row）中；
+    // 必须向上锚定到垂直导航列（sidebar-navigation-items / flex-col），保证四排独立纵向排列。
+    const navCol = link.closest('[data-testid="sidebar-navigation-items"]') ||
+      (link.parentElement && link.parentElement.classList.contains('flex-col') ? link.parentElement : link.parentElement?.parentElement);
+    if (!navCol) return;
+    let anchorRow = link;
+    while (anchorRow.parentElement && anchorRow.parentElement !== navCol) {
+      anchorRow = anchorRow.parentElement;
+    }
+    if (anchorRow.parentElement !== navCol) return;
+
+    // 热升级自愈：若旧版 1.0.0 曾把图标槽文字覆盖为“自定义配置”，还原 crisp SVG 图标且绝不破坏原生 SVG
+    const iconSlot = link.querySelector(':scope > span.shrink-0');
+    if (iconSlot && !iconSlot.querySelector('svg')) {
+      const slotTxt = (iconSlot.textContent || '').trim();
+      if (slotTxt === '自定义配置' || slotTxt === 'Customizations') {
+        iconSlot.innerHTML = '<span class="flex shrink-0 [&_svg]:size-4">' + ICONS.pluginsFallback + '</span>';
+      }
+    }
+
     let nav = document.querySelector('.ag-memory-nav');
     if (!nav) {
       nav = make('button', 'ag-memory-nav');
@@ -745,17 +771,13 @@
         togglePage();
       });
     }
-    if (nav.parentElement !== group || nav.previousElementSibling !== link) {
-      group.insertBefore(nav, link.nextSibling);
+    if (nav.parentElement !== navCol || nav.previousElementSibling !== anchorRow) {
+      navCol.insertBefore(nav, anchorRow.nextSibling);
     }
     const navLabel = nav.querySelector('.ag-memory-nav-label');
     if (navLabel) navLabel.textContent = memoryText('记忆管理', 'Memory');
     nav.setAttribute('aria-label', memoryText('记忆管理', 'Memory'));
     nav.title = memoryText('Mnemon 记忆管理 · PERSONA / USER / MEMORY', 'Mnemon memory · PERSONA / USER / MEMORY');
-    const linkLabel = link.querySelector('span.truncate.text-sm') || link.querySelector('span:last-child');
-    if (linkLabel && !linkLabel.querySelector('.ag-memory-nav-icon')) {
-      linkLabel.textContent = memoryText('自定义配置', 'Customizations');
-    }
     updateNavState();
     localizeMemoryUi();
   }
@@ -822,12 +844,20 @@
       const item = event.target.closest?.('.bg-sidebar a, .bg-sidebar button');
       if (item && !item.closest('.ag-memory-nav')) closePage();
     }, { capture: true, signal: lifecycle?.signal });
-    tickTimer = window.setInterval(tick, 1200);
+    const bus = window.__agStarlightBus;
+    const safeTick = () => {
+      if (document.hidden) return;
+      tick();
+    };
+    tickTimer = bus && typeof bus.onTick === 'function'
+      ? bus.onTick('memory-page', 3000, safeTick)
+      : window.setInterval(safeTick, 3000);
   }
 
   function dispose() {
     closePage();
-    if (tickTimer) window.clearInterval(tickTimer);
+    if (typeof tickTimer === 'function') tickTimer();
+    else if (tickTimer) window.clearInterval(tickTimer);
     tickTimer = 0;
     try { lifecycle?.abort(); } catch (error) {}
     if (overlay) overlay.remove();

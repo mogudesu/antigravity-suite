@@ -7,15 +7,18 @@
   <style>
     :root {
       --bg: #0a0816;
-      --panel: rgba(255, 255, 255, 0.032);
-      --border: rgba(255, 255, 255, 0.07);
+      --panel: rgba(18, 15, 38, 0.54);
+      --border: rgba(196, 181, 253, 0.12);
       --text: #f2edf9;
-      --sub: #9a90b0;
-      --muted: #6f6587;
+      --sub: #a399bc;
+      --muted: #787096;
       --accent: #f6d893;
-      --accent-2: #c4b5fd;
+      --accent-2: #a78bfa;
+      --violet-deep: #5b21b6;
+      --violet-mid: #a78bfa;
+      --violet-soft: #ddd6fe;
       --danger: #fca5a5;
-      --radius: 11px;
+      --radius: 12px;
     }
 
     * {
@@ -216,6 +219,18 @@
       transition: opacity 120ms linear;
     }
 
+    .preview-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: 50% 26%;
+      display: none;
+      pointer-events: none;
+      transition: opacity 120ms linear;
+    }
+
     .preview-shade {
       position: absolute;
       inset: 0;
@@ -325,18 +340,18 @@
     }
 
     .card {
-      margin-bottom: 10px;
-      padding: 10px 11px;
-      border: 1px solid var(--border);
+      margin-bottom: 11px;
+      padding: 12px 13px;
+      border: 1px solid rgba(196, 181, 253, 0.12);
       border-radius: var(--radius);
       background: var(--panel);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+      box-shadow: inset 0 1px 0 rgba(233, 213, 255, 0.05);
     }
 
     .control + .control {
-      margin-top: 11px;
-      padding-top: 10px;
-      border-top: 1px solid rgba(255, 255, 255, 0.045);
+      margin-top: 12px;
+      padding-top: 11px;
+      border-top: 1px solid rgba(196, 181, 253, 0.08);
     }
 
     .control-head {
@@ -344,11 +359,11 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 5px;
+      margin-bottom: 6px;
     }
 
     .control-label {
-      color: #d8d0e7;
+      color: #ddd6f3;
       font-size: 11px;
       font-weight: 500;
     }
@@ -361,14 +376,15 @@
     }
 
     .control-hint {
-      margin-top: 3px;
+      margin-top: 4px;
       color: var(--muted);
       font-size: 9px;
+      line-height: 1.45;
     }
 
     input[type="range"] {
       width: 100%;
-      height: 16px;
+      height: 18px;
       margin: 0;
       appearance: none;
       background: transparent;
@@ -376,25 +392,38 @@
     }
 
     input[type="range"]::-webkit-slider-runnable-track {
-      height: 3px;
-      border-radius: 2px;
+      height: 4px;
+      border-radius: 999px;
       background:
-        linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--fill, 50%), rgba(255, 255, 255, 0.09) var(--fill, 50%), rgba(255, 255, 255, 0.09) 100%);
+        linear-gradient(
+          90deg,
+          var(--violet-deep) 0%,
+          var(--violet-mid) calc(var(--fill, 50%) * 0.72),
+          var(--violet-soft) var(--fill, 50%),
+          rgba(196, 181, 253, 0.14) var(--fill, 50%),
+          rgba(196, 181, 253, 0.14) 100%
+        );
     }
 
     input[type="range"]::-webkit-slider-thumb {
       appearance: none;
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       margin-top: -4px;
-      border: 2px solid #0d0a1c;
+      border: 2px solid #7c3aed;
       border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 8px rgba(246, 216, 147, 0.45);
+      background: #ede9fe;
+      box-shadow: 0 0 8px rgba(167, 139, 250, 0.55);
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+
+    input[type="range"]:hover::-webkit-slider-thumb {
+      transform: scale(1.08);
+      box-shadow: 0 0 11px rgba(196, 181, 253, 0.72);
     }
 
     input[type="range"]:focus-visible {
-      outline: 1px solid rgba(246, 216, 147, 0.45);
+      outline: 1px solid rgba(196, 181, 253, 0.5);
       outline-offset: 3px;
       border-radius: 4px;
     }
@@ -468,18 +497,76 @@
     .toggle-row {
       display: flex;
       align-items: center;
-      gap: 7px;
-      margin-top: 8px;
-      color: #9a90b0;
-      font-size: 10px;
+      gap: 9px;
+      margin: 5px -6px 0;
+      padding: 5px 6px;
+      border-radius: 8px;
+      color: #bdb5d8;
+      font-size: 10.5px;
+      line-height: 1.35;
       cursor: pointer;
+      user-select: none;
+      transition: background-color 140ms ease, color 140ms ease;
     }
 
-    .toggle-row input {
-      width: 12px;
-      height: 12px;
-      accent-color: var(--accent);
+    .toggle-row:hover {
+      background: rgba(167, 139, 250, 0.08);
+      color: #F3E8FF;
+    }
+
+    .toggle-row input[type="checkbox"] {
+      position: relative;
+      appearance: none;
+      -webkit-appearance: none;
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+      margin: 0;
+      border: 1px solid rgba(196, 181, 253, 0.30);
+      border-radius: 5px;
+      background: rgba(12, 10, 28, 0.78);
+      box-shadow: inset 0 1px 2px rgba(3, 2, 10, 0.55);
       cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toggle-row:hover input[type="checkbox"]:not(:checked) {
+      border-color: rgba(196, 181, 253, 0.52);
+      background: rgba(20, 16, 44, 0.86);
+    }
+
+    .toggle-row input[type="checkbox"]:active {
+      transform: scale(0.92);
+    }
+
+    .toggle-row input[type="checkbox"]:focus-visible {
+      outline: 2px solid rgba(196, 181, 253, 0.55);
+      outline-offset: 2px;
+    }
+
+    .toggle-row input[type="checkbox"]::after {
+      content: "";
+      position: absolute;
+      left: 4.5px;
+      top: 1.5px;
+      width: 4px;
+      height: 8px;
+      border-right: 1.8px solid #FFFFFF;
+      border-bottom: 1.8px solid #FFFFFF;
+      transform: rotate(42deg) scale(0.5);
+      opacity: 0;
+      transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
+    }
+
+    .toggle-row input[type="checkbox"]:checked {
+      border-color: rgba(196, 181, 253, 0.75);
+      background: linear-gradient(135deg, #6D28D9 0%, #8B5CF6 55%, #C4B5FD 100%);
+      box-shadow: 0 0 8px rgba(139, 92, 246, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+
+    .toggle-row input[type="checkbox"]:checked::after {
+      transform: rotate(42deg) scale(1);
+      opacity: 1;
     }
 
     .engine-seg {
@@ -487,9 +574,9 @@
       gap: 4px;
       margin: 8px 0 10px;
       padding: 3px;
-      border: 1px solid var(--border);
+      border: 1px solid rgba(196, 181, 253, 0.14);
       border-radius: 9px;
-      background: rgba(8, 9, 18, 0.35);
+      background: rgba(10, 8, 24, 0.54);
     }
 
     .engine-seg button {
@@ -506,48 +593,53 @@
     }
 
     .engine-seg button.is-active {
-      background: rgba(246, 216, 147, 0.13);
-      color: #f7e7c3;
-      box-shadow: inset 0 0 0 1px rgba(246, 216, 147, 0.2);
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.24), rgba(246, 216, 147, 0.12));
+      color: #f6e7c4;
+      box-shadow: inset 0 0 0 1px rgba(196, 181, 253, 0.24);
     }
 
     .font-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      margin-top: 8px;
+      gap: 7px;
+      margin-top: 9px;
     }
 
     .font-card {
-      padding: 8px 9px;
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      border-radius: 8px;
-      background: rgba(255, 255, 255, 0.02);
-      color: #9a90b0;
+      padding: 9px 10px;
+      border: 1px solid rgba(196, 181, 253, 0.11);
+      border-radius: 9px;
+      background: rgba(15, 13, 34, 0.46);
+      color: #a69dc2;
       text-align: left;
       cursor: pointer;
       transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
     }
 
+    .font-card:hover {
+      border-color: rgba(196, 181, 253, 0.26);
+      background: rgba(139, 92, 246, 0.10);
+    }
+
     .font-card strong {
       display: block;
-      color: #E8E1F4;
-      font-size: 11px;
+      color: #EFEAFD;
+      font-size: 11.5px;
       font-weight: 600;
     }
 
     .font-card small {
       display: block;
-      margin-top: 2px;
-      color: #7f7593;
+      margin-top: 3px;
+      color: #847ca2;
       font-size: 8px;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
     }
 
     .font-card.is-active {
-      border-color: rgba(246, 216, 147, 0.42);
-      background: rgba(246, 216, 147, 0.06);
-      box-shadow: inset 0 0 0 1px rgba(246, 216, 147, 0.08);
+      border-color: rgba(246, 216, 147, 0.44);
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(246, 216, 147, 0.08));
+      box-shadow: inset 0 1px 0 rgba(245, 243, 255, 0.09);
     }
 
     .font-card[data-font="editorial-luxe"] strong {
@@ -569,31 +661,32 @@
     .star-modes {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      margin-top: 8px;
+      gap: 7px;
+      margin-top: 9px;
     }
 
     .star-mode {
-      padding: 7px 8px;
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      border-radius: 7px;
-      background: rgba(255, 255, 255, 0.02);
-      color: #9a90b0;
-      font-size: 9.5px;
+      padding: 8px 9px;
+      border: 1px solid rgba(196, 181, 253, 0.11);
+      border-radius: 8px;
+      background: rgba(15, 13, 34, 0.46);
+      color: #a69dc2;
+      font-size: 10px;
       text-align: left;
       cursor: pointer;
       transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
     }
 
     .star-mode:hover {
-      color: #E8E1F4;
-      border-color: rgba(165, 180, 252, 0.22);
+      color: #F3E8FF;
+      border-color: rgba(196, 181, 253, 0.28);
+      background: rgba(139, 92, 246, 0.10);
     }
 
     .star-mode.is-active {
       color: var(--accent);
-      border-color: rgba(246, 216, 147, 0.4);
-      background: rgba(246, 216, 147, 0.06);
+      border-color: rgba(246, 216, 147, 0.42);
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(246, 216, 147, 0.08));
     }
 
     .actions {
@@ -717,9 +810,9 @@
       gap: 4px;
       margin: 10px 0 12px;
       padding: 3px;
-      border: 1px solid rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(196, 181, 253, 0.13);
       border-radius: 10px;
-      background: rgba(255, 255, 255, 0.025);
+      background: rgba(14, 12, 30, 0.56);
     }
 
     .tab {
@@ -728,20 +821,21 @@
       border: 0;
       border-radius: 7px;
       background: transparent;
-      color: #8f85a4;
+      color: #9b92b8;
       font-size: 10.5px;
       cursor: pointer;
       transition: background-color 140ms ease, color 140ms ease;
     }
 
     .tab:hover {
-      color: #E8E1F4;
+      color: #F3E8FF;
     }
 
     .tab.is-active {
-      background: rgba(246, 216, 147, 0.10);
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(246, 216, 147, 0.10));
       color: var(--accent);
       font-weight: 600;
+      box-shadow: inset 0 0 0 1px rgba(196, 181, 253, 0.20);
     }
 
     .tab-pane {
@@ -866,7 +960,7 @@
     <div class="mark">✦</div>
     <div class="header-copy">
       <div class="title">星夜美化-mogu</div>
-      <div class="subtitle">Starlight Obsidian · v1.0</div>
+      <div class="subtitle">Starlight Obsidian · v1.2</div>
     </div>
     <span class="status-dot" id="statusDot" title="本地服务已连接"></span>
   </header>
@@ -900,12 +994,13 @@
   <div id="paneVisual" class="tab-pane is-active" role="tabpanel">
   <section class="preview" id="preview" aria-label="壁纸预览，拖动调整焦点">
     <div class="preview-image" id="previewImage"></div>
+    <video class="preview-video" id="previewVideo" muted loop playsinline autoplay preload="metadata"></video>
     <div class="preview-shade" id="previewShade"></div>
     <div class="preview-grid"></div>
     <div class="focus-cross" id="focusCross"></div>
     <div class="glass-sample" id="glassSample">毛玻璃</div>
     <div class="preview-meta">
-      <span class="tag">STARLIGHT v1.0</span>
+      <span class="tag">STARLIGHT v1.2</span>
       <span class="focus-readout" id="focusReadout">焦点 50% · 26%</span>
     </div>
   </section>
@@ -1047,6 +1142,7 @@
     <label class="toggle-row"><input type="checkbox" id="quickCopyButton"> ⋮ 旁一键复制按钮</label>
     <label class="toggle-row"><input type="checkbox" id="cursorParticles"> 鼠标星尘拖尾</label>
     <label class="toggle-row"><input type="checkbox" id="questChime"> 任务完成星轨提示音</label>
+    <label class="toggle-row"><input type="checkbox" id="hideHolidayDecor"> 隐藏官方雪景/冰霜装饰</label>
     <div class="control-hint">与内置「✦ 星夜美化」设置页共用同一份 config.json，任一入口修改后全局实时生效。</div>
   </section>
 
@@ -1070,8 +1166,8 @@
 
   <div class="footer-row">
     <label class="upload">
-      <input type="file" id="wallpaperFile" accept="image/png,image/jpeg,image/webp">
-      更换壁纸图片
+      <input type="file" id="wallpaperFile" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v">
+      更换壁纸（图片/视频）
     </label>
     <span class="hint">拖动准星调整壁纸焦点</span>
   </div>
@@ -1169,6 +1265,7 @@
       rightReadingOpacity: 0.94,
       rightReadingFontSize: 14,
       videoPreviewEnabled: true,
+      hideHolidayDecor: true,
       fontPreset: 'editorial-luxe',
       fontScale: 1,
       starEffectMode: 'orbit-meteor',
@@ -1180,7 +1277,8 @@
         accent: '#f6d893',
         cool: '#7dd3fc'
       },
-      wallpaperUrl: '/wallpaper'
+      wallpaperUrl: '/wallpaper',
+      wallpaperType: 'image'
     };
 
     let liveTimer = 0;
@@ -1188,6 +1286,7 @@
     let pendingLive = false;
     let dragging = false;
     let previewImage = null;
+    let previewVideoReady = false;
 
     function clamp(value, min, max) {
       return Math.max(min, Math.min(max, value));
@@ -1209,19 +1308,25 @@
     }
 
     function applyPaletteToPanel(palette) {
-      const accent = palette && /^#[0-9a-f]{6}$/i.test(palette.accent || '') ? palette.accent : '#f6d893';
-      const alt = palette && /^#[0-9a-f]{6}$/i.test(palette.highlight || '') ? palette.highlight : '#c4b5fd';
-      document.documentElement.style.setProperty('--accent', accent);
-      document.documentElement.style.setProperty('--accent-2', alt);
+      // 保持右侧星夜控制面板始终统一为星夜紫 × 星夜金体系，不被冷青色壁纸吸色污染滑块与开关
       $('swDark').style.background = palette?.dark || '#120f26';
       $('swHighlight').style.background = palette?.highlight || '#c4b5fd';
       $('swAccent').style.background = palette?.accent || '#f6d893';
     }
 
     function renderPreview() {
+      const isVideo = state.wallpaperType === 'video';
+      const opacityVal = String(clamp(state.opacity, 0, 1));
+      const posVal = state.focusX + '% ' + state.focusY + '%';
       const image = $('previewImage');
-      image.style.opacity = String(clamp(state.opacity, 0, 1));
-      image.style.backgroundPosition = state.focusX + '% ' + state.focusY + '%';
+      const video = $('previewVideo');
+      image.style.opacity = isVideo ? '0' : opacityVal;
+      image.style.backgroundPosition = posVal;
+      if (video) {
+        video.style.display = isVideo ? 'block' : 'none';
+        video.style.opacity = isVideo ? opacityVal : '0';
+        video.style.objectPosition = posVal;
+      }
       $('previewShade').style.background = 'rgba(8, 6, 18, ' + clamp(state.darkTint, 0, 0.92) + ')';
       $('focusCross').style.left = state.focusX + '%';
       $('focusCross').style.top = state.focusY + '%';
@@ -1243,7 +1348,7 @@
       $('promptSticky').checked = Boolean(state.promptSticky);
       ['deepI18n', 'translateAlerts', 'runningRadar', 'hideRadarWhenIdle', 'quickCopyButton', 'cursorParticles', 'questChime',
         'telemetryBar', 'telemetryShowCost', 'taskProgressBar', 'quickGoalPill', 'ambientClock',
-        'rightReadingEnabled', 'videoPreviewEnabled'].forEach((key) => {
+        'rightReadingEnabled', 'videoPreviewEnabled', 'hideHolidayDecor'].forEach((key) => {
         $(key).checked = Boolean(state[key]);
       });
       $('rightReadingBg').value = /^#[0-9a-f]{6}$/i.test(String(state.rightReadingBg || '')) ? state.rightReadingBg : '#140f29';
@@ -1307,6 +1412,7 @@
         rightReadingOpacity: state.rightReadingOpacity,
         rightReadingFontSize: state.rightReadingFontSize,
         videoPreviewEnabled: state.videoPreviewEnabled,
+        hideHolidayDecor: state.hideHolidayDecor,
         fontPreset: state.fontPreset,
         fontScale: state.fontScale,
         starEffectMode: state.starEffectMode,
@@ -1341,27 +1447,40 @@
       return data;
     }
 
-    function pushLive() {
-      pendingLive = true;
-      if (liveTimer) return;
-      liveTimer = window.setTimeout(async () => {
-        liveTimer = 0;
-        if (!pendingLive) return;
-        pendingLive = false;
-        try {
-          await post('/api/live', liveState());
-        } catch (error) {
-          const dot = $('statusDot');
-          dot.style.background = '';
-          dot.style.boxShadow = '';
-          dot.classList.add('is-error');
-        }
-      }, 55);
+    let lastLiveSentAt = 0;
+
+    async function sendLiveNow() {
+      pendingLive = false;
+      lastLiveSentAt = performance.now();
+      try {
+        await post('/api/live', liveState());
+      } catch (error) {
+        const dot = $('statusDot');
+        dot.style.background = '';
+        dot.style.boxShadow = '';
+        dot.classList.add('is-error');
+      }
     }
 
-    function persist() {
+    function pushLive() {
+      pendingLive = true;
+      const elapsed = performance.now() - lastLiveSentAt;
+      if (elapsed >= 32 && !liveTimer) {
+        void sendLiveNow();
+        return;
+      }
+      if (liveTimer) return;
+      const waitMs = Math.max(8, 32 - elapsed);
+      liveTimer = window.setTimeout(() => {
+        liveTimer = 0;
+        if (!pendingLive) return;
+        void sendLiveNow();
+      }, waitMs);
+    }
+
+    function persist(immediate) {
       window.clearTimeout(saveTimer);
-      saveTimer = window.setTimeout(async () => {
+      const runSave = async () => {
         try {
           await post('/api/config', Object.assign(liveState(), { autoPalette: state.autoPalette }));
           const dot = $('statusDot');
@@ -1371,18 +1490,66 @@
         } catch (error) {
           setStatus('保存失败：' + error.message, 'error');
         }
-      }, 320);
+      };
+      if (immediate) {
+        void runSave();
+        return;
+      }
+      saveTimer = window.setTimeout(runSave, 240);
     }
 
     function commitLive() {
-      pushLive();
-      persist();
+      if (liveTimer) {
+        window.clearTimeout(liveTimer);
+        liveTimer = 0;
+      }
+      void sendLiveNow();
+      persist(true);
     }
 
-    function setWallpaper(url) {
+    function setWallpaper(url, kind) {
+      const isVideo = kind === 'video' || /\.(?:mp4|webm|mov|m4v)(?:$|\?)/i.test(String(url || ''));
       state.wallpaperUrl = url;
+      state.wallpaperType = isVideo ? 'video' : 'image';
       const bust = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
-      $('previewImage').style.backgroundImage = 'url("' + bust + '")';
+      const imageEl = $('previewImage');
+      const videoEl = $('previewVideo');
+      if (isVideo && videoEl) {
+        previewImage = null;
+        previewVideoReady = false;
+        imageEl.style.backgroundImage = 'none';
+        videoEl.muted = true;
+        videoEl.loop = true;
+        videoEl.playsInline = true;
+        videoEl.autoplay = true;
+        videoEl.onloadeddata = () => {
+          previewVideoReady = true;
+          const p = videoEl.play && videoEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (state.autoPalette) {
+            const palette = extractPaletteFromImage(videoEl);
+            if (palette) autoApplyPalette(palette);
+          }
+        };
+        videoEl.onerror = () => {
+          previewVideoReady = false;
+          setStatus('动态视频壁纸加载失败，建议使用 H.264 MP4 或 WebM 格式', 'error');
+        };
+        videoEl.src = bust;
+        try { videoEl.load(); } catch (error) {}
+        renderPreview();
+        return;
+      }
+      if (videoEl) {
+        previewVideoReady = false;
+        videoEl.onloadeddata = null;
+        videoEl.onerror = null;
+        try { videoEl.pause(); } catch (error) {}
+        videoEl.removeAttribute('src');
+        try { videoEl.load(); } catch (error) {}
+      }
+      imageEl.style.backgroundImage = 'url("' + bust + '")';
+      renderPreview();
       const image = new Image();
       image.onload = () => {
         previewImage = image;
@@ -1551,8 +1718,11 @@
     $('autoPalette').addEventListener('change', (event) => {
       state.autoPalette = event.target.checked;
       persist();
-      if (state.autoPalette && previewImage) {
-        autoApplyPalette(extractPaletteFromImage(previewImage));
+      const source = state.wallpaperType === 'video'
+        ? (previewVideoReady ? $('previewVideo') : null)
+        : previewImage;
+      if (state.autoPalette && source) {
+        autoApplyPalette(extractPaletteFromImage(source));
       }
     });
 
@@ -1574,7 +1744,7 @@
 
     ['deepI18n', 'translateAlerts', 'runningRadar', 'hideRadarWhenIdle', 'quickCopyButton', 'cursorParticles', 'questChime',
       'telemetryBar', 'telemetryShowCost', 'taskProgressBar', 'quickGoalPill', 'ambientClock',
-      'rightReadingEnabled', 'videoPreviewEnabled'].forEach((key) => {
+      'rightReadingEnabled', 'videoPreviewEnabled', 'hideHolidayDecor'].forEach((key) => {
       $(key).addEventListener('change', (event) => {
         state[key] = event.target.checked;
         commitLive();
@@ -1624,10 +1794,9 @@
       });
     });
 
-    $('inputFontScale').addEventListener('input', (event) => {
-      state.fontScale = clamp(Number(event.target.value) / 100, 0.85, 1.15);
-      renderControls();
-      commitLive();
+    bindSlider('inputFontScale', (value) => {
+      state.fontScale = clamp(value / 100, 0.85, 1.15);
+      $('fontScaleLabel').textContent = Math.round(state.fontScale * 100) + '%';
     });
 
     document.querySelectorAll('.star-mode').forEach((button) => {
@@ -1647,26 +1816,27 @@
       });
     });
 
-    $('inputStarIntensity').addEventListener('input', (event) => {
-      state.starIntensity = clamp(Number(event.target.value) / 100, 0, 1);
-      renderControls();
-      commitLive();
+    bindSlider('inputStarIntensity', (value) => {
+      state.starIntensity = clamp(value / 100, 0, 1);
+      $('starIntensityLabel').textContent = Math.round(state.starIntensity * 100) + '%';
     });
 
-    $('inputMeteorFrequency').addEventListener('input', (event) => {
-      state.meteorFrequency = clamp(Number(event.target.value) / 100, 0, 1);
-      renderControls();
-      commitLive();
+    bindSlider('inputMeteorFrequency', (value) => {
+      state.meteorFrequency = clamp(value / 100, 0, 1);
+      $('meteorFrequencyLabel').textContent = Math.round(state.meteorFrequency * 100) + '%';
     });
 
     $('btnExtract').addEventListener('click', () => {
-      if (!previewImage) {
+      const source = state.wallpaperType === 'video'
+        ? (previewVideoReady ? $('previewVideo') : null)
+        : previewImage;
+      if (!source) {
         setStatus('壁纸尚未加载完成', 'error');
         return;
       }
-      const palette = extractPaletteFromImage(previewImage);
+      const palette = extractPaletteFromImage(source);
       if (!palette) {
-        setStatus('取色失败：图片色彩不足', 'error');
+        setStatus('取色失败：画面色彩不足', 'error');
         return;
       }
       state.palette = palette;
@@ -1733,34 +1903,57 @@
       try {
         await post('/api/restore', {});
         $('previewImage').style.opacity = '0';
+        const videoEl = $('previewVideo');
+        if (videoEl) {
+          videoEl.style.opacity = '0';
+          try { videoEl.pause(); } catch (error) {}
+        }
         setStatus('已还原为官方纯色主题（点击「应用」可重新启用）', 'ok');
       } catch (error) {
         setStatus('还原失败：' + error.message, 'error');
       }
     });
 
-    $('wallpaperFile').addEventListener('change', (event) => {
+    $('wallpaperFile').addEventListener('change', async (event) => {
       const file = event.target.files && event.target.files[0];
+      event.target.value = '';
       if (!file) return;
-      if (file.size > 20 * 1024 * 1024) {
-        setStatus('图片过大，请选择 20MB 以内的图片', 'error');
+      const isVideo = Boolean(
+        (file.type && file.type.startsWith('video/')) ||
+        /\.(?:mp4|webm|mov|m4v)$/i.test(file.name || '')
+      );
+      const maxBytes = isVideo ? (150 * 1024 * 1024) : (25 * 1024 * 1024);
+      if (file.size > maxBytes) {
+        setStatus(isVideo ? '视频过大，请选择 150MB 以内的 MP4 / WebM / MOV 视频' : '图片过大，请选择 25MB 以内的图片', 'error');
         return;
       }
-      const reader = new FileReader();
-      reader.onload = async () => {
-        setStatus('正在更换壁纸并重注入…');
-        try {
-          const data = await post('/api/wallpaper', { dataUrl: reader.result });
-          setWallpaper('/wallpaper');
-          $('previewImage').style.opacity = String(clamp(state.opacity, 0, 1));
-          setStatus('壁纸已保存为独立文件并开始应用（默认壁纸已保留）', 'ok');
-          if (data.path) state.wallpaperPath = data.path;
-        } catch (error) {
-          setStatus('更换壁纸失败：' + error.message, 'error');
+      setStatus(isVideo ? '正在流式上传动态视频壁纸并实时应用…' : '正在上传壁纸并实时应用…');
+      try {
+        const response = await fetch('/api/wallpaper', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: authHeaders({
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-Wallpaper-Filename': encodeURIComponent(file.name || '')
+          }),
+          body: file
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) {
+          throw new Error(data.error || data.message || ('HTTP ' + response.status));
         }
-      };
-      reader.readAsDataURL(file);
-      event.target.value = '';
+        const nextKind = data.wallpaperType || (isVideo ? 'video' : 'image');
+        setWallpaper(data.url || '/wallpaper', nextKind);
+        if (data.path) state.wallpaperPath = data.path;
+        setStatus(
+          nextKind === 'video'
+            ? '动态视频壁纸已启用（静音循环，失焦自动暂停省电）'
+            : '壁纸已保存为独立文件并开始应用（默认壁纸已保留）',
+          'ok'
+        );
+      } catch (error) {
+        setStatus('更换壁纸失败：' + error.message, 'error');
+      }
     });
 
     async function loadConfig() {
@@ -1791,6 +1984,7 @@
         state.rightReadingOpacity = clamp(Number(config.rightReadingOpacity ?? 0.94), 0.5, 1);
         state.rightReadingFontSize = Math.round(clamp(Number(config.rightReadingFontSize ?? 14), 12, 20));
         state.videoPreviewEnabled = config.videoPreviewEnabled !== false;
+        state.hideHolidayDecor = config.hideHolidayDecor !== false;
         state.fontPreset = ['editorial-luxe', 'modern-silk', 'literary-serif', 'starry-game'].includes(config.fontPreset) ? config.fontPreset : 'editorial-luxe';
         state.fontScale = clamp(Number(config.fontScale ?? 1), 0.85, 1.15);
         state.starEffectMode = ['orbit-meteor', 'meteor-stars', 'minimal', 'off'].includes(config.starEffectMode) ? config.starEffectMode : 'orbit-meteor';
@@ -1800,7 +1994,7 @@
           state.palette = Object.assign(state.palette, config.palette);
         }
         renderControls();
-        setWallpaper('/wallpaper');
+        setWallpaper('/wallpaper', config.wallpaperType);
         setStatus('已同步当前壁纸配置');
       } catch (error) {
         renderControls();

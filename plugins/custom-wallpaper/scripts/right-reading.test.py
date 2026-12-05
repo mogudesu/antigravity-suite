@@ -2,6 +2,7 @@
 """Playwright regression & layout test for Stage 2: Right Reading Pane Enhancement & Starlight Mask."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -353,7 +354,10 @@ def main():
     config = json.loads(CONFIG_JSON.read_text(encoding="utf-8"))
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        launch_options = {"headless": True}
+        if os.environ.get("AG_TEST_CHROMIUM"):
+            launch_options["executable_path"] = os.environ["AG_TEST_CHROMIUM"]
+        browser = p.chromium.launch(**launch_options)
         context = browser.new_context(viewport={"width": 1440, "height": 900})
         context.set_default_timeout(5000)
         page = context.new_page()

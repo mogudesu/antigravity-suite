@@ -651,10 +651,12 @@
         refresh();
         return;
       }
-      if (Date.now() - state.lastFetch > 2400) refresh();
+      const hasActive = Boolean(state.transient) || state.entries.some((entry) => !entry.unread);
+      const pollInterval = hasActive ? 3000 : 8000;
+      if (Date.now() - state.lastFetch > pollInterval) refresh();
     };
     const bus = window.__agStarlightBus;
-    state.timer = bus ? bus.onTick("running-radar", 500, radarTick) : window.setInterval(radarTick, 500);
+    state.timer = bus ? bus.onTick("running-radar", 1000, radarTick) : window.setInterval(radarTick, 1000);
     window.__agRunningRadarDispose = () => {
       if (bus && typeof state.timer === "function") state.timer();
       else window.clearInterval(state.timer);

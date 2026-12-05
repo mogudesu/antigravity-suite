@@ -938,7 +938,9 @@
     ensureSettingsNav();
     if (state.embeddedOpen && !document.querySelector(".settings-modal-container")) closeEmbedded();
   };
-  const starlightTimer = bus ? bus.onTick("starlight-settings-nav", 1500, starlightNavTick) : setInterval(starlightNavTick, 1500);
+  const starlightTimer = bus
+    ? bus.onTick("starlight-settings-nav", 4500, starlightNavTick)
+    : setInterval(() => { if (!document.hidden) starlightNavTick(); }, 4500);
   ensureLauncher();
   const initialUpdateTimer = setTimeout(() => { void loadUpdate({ check: true, silent: false }); }, 4000);
   const updatePollTimer = setInterval(() => { void loadUpdate({ check: true, silent: true }); }, 6 * 60 * 60 * 1000);

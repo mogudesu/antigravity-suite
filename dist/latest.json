@@ -1,47 +1,47 @@
 {
   "name": "antigravity-custom-wallpaper",
   "displayName": "Antigravity 星夜美化-mogu",
-  "version": "1.1.3",
-  "publishedAt": "2026-11-19T14:52:09.317Z",
-  "notes": "Antigravity Suite v1.1.3: 全面适配 Antigravity v2.33+（CDP 快捷方式自动修复与重启引导、星夜/远程 Sidecar plugin:// 协议与动态端口反代兼容、Browser Bridge v1.9.1）",
-  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-starlight-mogu-1.1.3.zip",
-  "sha256": "d22fa92d637c039385cbb432ccdb044ebb0cf2ba6843f5e4418637fbde8f18f2",
+  "version": "1.2.0",
+  "publishedAt": "2026-12-05T13:54:31.989Z",
+  "notes": "Antigravity 星夜美化-mogu v1.2.0（前端 UI v6.0.4 / 记忆入口 v1.1.0）\n- 动态视频壁纸全链路：支持 MP4/WebM/MOV/M4V 流式上传（上限 150MB）、HTTP Range 206 分段播放与首帧自动取色，窗口失焦自动暂停省电\n- 星夜星盘启动动画 & 无闪注入：升级为星夜紫×星夜金四层同心星盘织梦启幕动效，修复 ?tab=sidecar__ 匹配、零延迟注入与双击原生 EXE 偶发未加载问题\n- 界面兼容与细节精修：适配新版 Antigravity 顶部四排垂直导航并修复插件图标覆写；新增隐藏官方冬日雪景装饰开关（默认开启，展示时柔和星夜紫调并补齐汉化）；重构输入框黑曜金发送按钮、星云流光细边、侧栏平滑展开动效及 26 周热力图/用量曲线切换\n- 实时同步与稳定性：右侧控制面板 SSE 零延迟实时生效，修复模板字符串正则转义崩溃并新增 vm.Script 编译回归测试",
+  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-starlight-mogu-1.2.0.zip",
+  "sha256": "8e1ac2ecfbfae7db47accda001e238b18a9154fd2a02d1b793485d0b7026bc0f",
   "minAppVersion": "2.28.0",
   "components": [
     {
       "name": "antigravity-custom-wallpaper",
       "displayName": "Antigravity 星夜美化-mogu",
-      "version": "1.1.3",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-starlight-mogu-1.1.3.zip",
-      "sha256": "d22fa92d637c039385cbb432ccdb044ebb0cf2ba6843f5e4418637fbde8f18f2"
+      "version": "1.2.0",
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-starlight-mogu-1.2.0.zip",
+      "sha256": "8e1ac2ecfbfae7db47accda001e238b18a9154fd2a02d1b793485d0b7026bc0f"
     },
     {
       "name": "mnemon",
       "displayName": "antigravity长期记忆-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-mnemon-1.0.2.zip",
-      "sha256": "e5899a18f18b0a362d4740eda13383dee04550decb53561a3820f2f680c86014"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-mnemon-1.0.2.zip",
+      "sha256": "f5fd9304d96e5ca23a124cc39de45c2fa1212c2f8457410bc27682d4dfb2d477"
     },
     {
       "name": "computer-use",
       "displayName": "antigravity computer use-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-computer-use-1.0.2.zip",
-      "sha256": "c6e879a38e7ad122a78933a7cf4f043382d9738163c32aae3945a875a91c05c6"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-computer-use-1.0.2.zip",
+      "sha256": "3923e0ea4c45e908f44bf42ea86ac73b0d71f25458e9bf8f608bc7a6c737c2de"
     },
     {
       "name": "antigravity-browser-bridge",
       "displayName": "antigravity浏览器控制与录制回放（Edge / Chrome）",
       "version": "1.9.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-browser-bridge-1.9.1.zip",
-      "sha256": "ca109494798b48a74a53d18e22a0dea9ab6f1d80c93956e201f119fcf2922d62"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-browser-bridge-1.9.1.zip",
+      "sha256": "ce04d249779511c5e09b3d33dec9ae814da2a96179eda7c2eb839eb76bb91bc1"
     },
     {
       "name": "antigravity-remote-mogu",
       "displayName": "antigravity远程-mogu",
       "version": "0.1.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.1.3/antigravity-remote-mogu-0.1.1.zip",
-      "sha256": "6f75d3332c401a73141f61739ed96003af1273173904df1cb562b61da13243a7"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-remote-mogu-0.1.1.zip",
+      "sha256": "db4f318812203a100498fd792e1ec8c50d2155cebdf9f71f526d8406a17adf74"
     }
   ]
 }

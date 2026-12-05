@@ -1,16 +1,18 @@
 /**
  * telemetry-panels.js
- * v4.0 底部实时遥测三面板 + 任务进度条 + 背景时钟。
+ * v4.1 默认页真实活跃轨迹 + 原生优先的上下文缓存压缩。
  *
  * 主数据源：LanguageServerService 的 GeneratorMetadata（TTFT、流式时长、
  * Token/缓存、上下文 tokenBreakdown）与 TrajectorySteps（轮/步、工具耗时）。
  * 回退/任务源：sidecar /api/telemetry/session（transcript.jsonl + task.md）。
  */
 (function () {
-  if (window.__agTelemetryPanelsInstalled) return;
+  const VERSION = "5.9.0";
+  if (window.__agTelemetryPanelsInstalled && window.__agTelemetry?.version === VERSION) return;
+  if (window.__agTelemetryPanelsInstalled && typeof window.__agTelemetryDispose === "function") {
+    try { window.__agTelemetryDispose(); } catch (error) {}
+  }
   window.__agTelemetryPanelsInstalled = true;
-
-  const VERSION = "4.0.0";
   const STYLE_ID = "ag-telemetry-style";
   const BAR_ID = "ag-telemetry-bar";
   const TASK_ID = "ag-task-bar";
@@ -18,8 +20,28 @@
   const CLOCK_ID = "ag-ambient-clock";
   const POP_ID = "ag-telemetry-popover";
   const TOAST_ID = "ag-telemetry-toast";
+  const TRAJ_ID = "ag-trajectories-panel";
+  const CHART_MODE_KEY = "ag-traj-chart-mode";
+  const HEATMAP_WEEKS = 30;
+  const HEATMAP_DAYS = HEATMAP_WEEKS * 7;
   const EMPTY_TASKS = { exists: false, doing: 0, todo: 0, done: 0, total: 0, items: [] };
   const CONTEXT_COLORS = { system: "#94A3B8", tools: "#A78BFA", messages: "#38BDF8" };
+  const SAFE_CACHE_KEY_RE = /^ag-(?:tele|traj|trajectory|cache|starlight-cache)|^ag-prism:.*cache/i;
+
+  function loadSavedChartMode() {
+    try {
+      const saved = window.localStorage?.getItem(CHART_MODE_KEY);
+      if (saved === "curve" || saved === "grid") return saved;
+    } catch (error) {}
+    return "grid";
+  }
+
+  function saveChartMode(mode) {
+    if (mode !== "grid" && mode !== "curve") return;
+    try { window.localStorage?.setItem(CHART_MODE_KEY, mode); } catch (error) {}
+  }
+
+  const initialChartMode = loadSavedChartMode();
 
   const state = {
     cascadeId: "",
@@ -35,6 +57,29 @@
     clockTimer: 0,
     lastPath: location.pathname,
     lastSignature: "",
+    compacting: false,
+    compactFeedback: null,
+    trajRange: "30d",
+    trajChartMode: initialChartMode,
+    trajView: initialChartMode,
+    trajLoading: false,
+    trajLoaded: false,
+    trajLastFetch: 0,
+    trajError: "",
+    trajData: null,
+    trajRenderSig: "",
+    trajShouldWave: false,
+    curvePoints: [],
+    curvePlotBox: null,
+    homeStageParent: null,
+    homeEnteredOnce: false,
+    homeEnterTimer: 0,
+    counterRaf: 0,
+    refreshWaveTimer: 0,
+    hasDisplayedMetrics: false,
+    displayedMetrics: { totalTokens: 0, totalTrajectories: 0, totalMessages: 0 },
+    liveTrajectories: null,
+    ac: null,
   };
   const sessions = new Map();
 
@@ -42,6 +87,25 @@
   const isEn = () => String(cfg().language || "zh-CN").toLowerCase() === "en";
   const text = (zh, en) => (isEn() ? en : zh);
   const sidecarBase = () => "http://127.0.0.1:" + (window.__AG_SIDECAR_PORT || 39290);
+
+  function fmtBytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b < 1024) return Math.round(b) + " B";
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1).replace(/\.0$/, "") + " KB";
+    return (b / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, "") + " MB";
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = Math.max(500, Number(timeoutMs) || 4000);
+    if (typeof AbortController !== "function") return fetch(url, options);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+      return await fetch(url, Object.assign({}, options || {}, { signal: controller.signal }));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function currentId() {
     const match = String(location.pathname || "").match(/\/c\/([0-9a-f-]{8,})/i);
@@ -263,7 +327,7 @@
       #${TASK_ID} .ag-task-expand{margin-left:auto;color:#7f93ab;transition:transform .16s}
       #${TASK_ID}.is-open .ag-task-expand{transform:rotate(180deg)}
       #${TASK_ID} .ag-task-list{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:80;display:none;max-height:190px;overflow-y:auto;padding:7px;
-        border:1px solid rgba(196,181,253,.18);border-radius:11px;background:rgba(15,17,32,.95);backdrop-filter:blur(20px) saturate(160%);
+        border:1px solid rgba(196,181,253,.18);border-radius:11px;background:rgba(15,17,32,.95);backdrop-filter:blur(12px) saturate(135%);-webkit-backdrop-filter:blur(12px) saturate(135%);
         box-shadow:0 18px 44px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.05);scrollbar-width:thin}
       #${TASK_ID}.is-open .ag-task-list{display:block}
       #${TASK_ID} .ag-task-item{display:flex;align-items:flex-start;gap:7px;padding:5px 6px;border-radius:6px;color:#b8c7d9;font-size:10.5px;line-height:1.4}
@@ -283,7 +347,7 @@
       #${CLOCK_ID} .ag-clock-date{margin-top:9px;font-size:17px;letter-spacing:.18em;opacity:.72}
       #${POP_ID}{position:fixed;z-index:9600;width:292px;max-width:calc(100vw - 24px);padding:12px 13px 10px;border:1px solid rgba(196,181,253,.19);border-radius:14px;
         background:radial-gradient(120% 80% at 100% 0%,rgba(139,92,246,.12),transparent 58%),rgba(15,17,32,.93);
-        backdrop-filter:blur(24px) saturate(180%);box-shadow:0 20px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.06);
+        backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:0 20px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.06);
         color:#dce6f2;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;font-size:11px;line-height:1.4}
       #${POP_ID}.is-hidden{display:none!important}
       #${POP_ID} .ag-pop-head{display:flex;align-items:flex-start;gap:8px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,.07)}
@@ -310,6 +374,115 @@
       #${POP_ID} .ag-pop-cost{margin-top:7px;padding-top:7px;border-top:1px solid rgba(255,255,255,.06);color:#b9a880;font-size:9.5px}
       #${POP_ID} .ag-pop-cost strong{color:#f6d893;font-weight:600}
       #${POP_ID} .ag-pop-empty{padding:10px 0 4px;color:#7d90a7}
+      #${POP_ID} .ag-compact-cache{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid rgba(196,181,253,.14)}
+      #${POP_ID} .ag-compact-button{display:inline-flex;align-items:center;gap:5px;min-height:27px;padding:3px 9px;border:1px solid rgba(167,139,250,.34);border-radius:8px;background:rgba(124,58,237,.14);color:#ddd6fe;font:500 10.5px/1.3 inherit;cursor:pointer}
+      #${POP_ID} .ag-compact-button:hover:not(:disabled){background:rgba(139,92,246,.26);border-color:rgba(196,181,253,.64)}
+      #${POP_ID} .ag-compact-button:disabled{opacity:.62;cursor:wait}
+      #${POP_ID} .ag-compact-feedback{flex:1;min-width:0;color:#9ca9c2;font-size:9.5px;line-height:1.4}
+      #${POP_ID} .ag-compact-feedback[data-kind="success"]{color:#a7f3d0}
+      #${POP_ID} .ag-compact-feedback[data-kind="error"]{color:#fda4af}
+      .ag-home-stage-active{display:flex!important;flex-direction:column!important;min-height:100%!important;height:100%!important;padding-bottom:24px!important;box-sizing:border-box!important}
+      .ag-home-stage-active>:first-child:not(#${TRAJ_ID}):not(#antigravity\\.agentSidePanelInputBox):not(.surface-composer){margin-top:auto!important}
+      .ag-home-stage-active>:first-child:not(#${TRAJ_ID}):not(#antigravity\\.agentSidePanelInputBox):not(.surface-composer),
+      .ag-home-stage-active>:first-child:not(#${TRAJ_ID}):not(#antigravity\\.agentSidePanelInputBox):not(.surface-composer) :is(h1,h2,p,span){
+        background:linear-gradient(180deg,#FFFFFF 15%,#E9D5FF 100%)!important;-webkit-background-clip:text!important;background-clip:text!important;-webkit-text-fill-color:transparent!important;
+        filter:drop-shadow(0 2px 12px rgba(8,6,24,.72))!important;letter-spacing:.02em!important}
+      .ag-home-stage-active>:first-child:not(#${TRAJ_ID}):not(#antigravity\\.agentSidePanelInputBox):not(.surface-composer) :is(h1,h2){font-size:clamp(21px,2.2vw,23px)!important;line-height:1.35!important}
+      .ag-home-stage-active>#${TRAJ_ID}{margin:18px auto auto!important}
+      .ag-home-stage-active>#${TRAJ_ID}:first-child{margin:auto!important}
+      .ag-home-stage-active>#antigravity\\.agentSidePanelInputBox,.ag-home-stage-active>.surface-composer{margin-top:20px!important;margin-bottom:0!important;flex-shrink:0!important}
+      @keyframes ag-home-enter-hero{from{opacity:0;transform:translate3d(0,8px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+      @keyframes ag-home-enter-rise{from{opacity:0;transform:translate3d(0,10px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+      .ag-home-stage-active.ag-home-entering>:first-child:not(#${TRAJ_ID}):not(#antigravity\\.agentSidePanelInputBox):not(.surface-composer){animation:ag-home-enter-hero 280ms cubic-bezier(.22,1,.36,1) both}
+      .ag-home-stage-active.ag-home-entering>#${TRAJ_ID}{animation:ag-home-enter-rise 300ms cubic-bezier(.22,1,.36,1) 60ms both}
+      .ag-home-stage-active.ag-home-entering>#antigravity\\.agentSidePanelInputBox,.ag-home-stage-active.ag-home-entering>.surface-composer{animation:ag-home-enter-rise 300ms cubic-bezier(.22,1,.36,1) 110ms both}
+      #${TRAJ_ID}{position:relative;width:min(580px,calc(100vw - 48px));box-sizing:border-box;margin:18px auto auto;padding:14px 15px 13px;border:1px solid rgba(167,139,250,.22);border-radius:16px;
+        background:radial-gradient(120% 110% at 8% 0%,rgba(124,58,237,.14),transparent 62%),rgba(14,12,30,.82);backdrop-filter:blur(12px) saturate(140%);-webkit-backdrop-filter:blur(12px) saturate(140%);
+        box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 40px rgba(3,2,14,.34);color:#e2e8f6;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+      #${TRAJ_ID} .ag-traj-head{display:flex;align-items:center;gap:6px;margin-bottom:11px}
+      #${TRAJ_ID} .ag-traj-title{font-size:13px;font-weight:600;letter-spacing:.02em;color:#f3efff;display:flex;align-items:center;gap:5px;white-space:nowrap}
+      #${TRAJ_ID} .ag-traj-title-star{color:#a78bfa;font-size:12.5px}
+      #${TRAJ_ID} .ag-traj-mode,#${TRAJ_ID} .ag-traj-range{position:relative;display:flex;gap:2px;padding:2px;border:1px solid rgba(167,139,250,.18);border-radius:8px;background:rgba(9,8,22,.48)}
+      #${TRAJ_ID} .ag-traj-mode{margin-left:auto}
+      #${TRAJ_ID} .ag-traj-mode-indicator,#${TRAJ_ID} .ag-traj-range-indicator{position:absolute;top:2px;bottom:2px;left:0;z-index:0;border-radius:6px;background:rgba(139,92,246,.30);box-shadow:inset 0 1px 0 rgba(233,213,255,.16);
+        pointer-events:none;transition:transform 220ms cubic-bezier(.22,1,.36,1),width 220ms cubic-bezier(.22,1,.36,1),opacity 140ms ease;opacity:0}
+      #${TRAJ_ID} .ag-traj-mode-indicator.is-ready,#${TRAJ_ID} .ag-traj-range-indicator.is-ready{opacity:1}
+      #${TRAJ_ID} button{font:inherit;cursor:pointer}
+      #${TRAJ_ID} .ag-traj-mode button,#${TRAJ_ID} .ag-traj-range button{position:relative;z-index:1;border:0;border-radius:6px;background:transparent;color:#C4BFE0;padding:3px 8px;font-size:10px;white-space:nowrap;transition:color .16s ease}
+      #${TRAJ_ID} .ag-traj-mode button:hover,#${TRAJ_ID} .ag-traj-range button:hover{color:#F3E8FF}
+      #${TRAJ_ID} .ag-traj-mode button[aria-pressed="true"],#${TRAJ_ID} .ag-traj-range button[aria-pressed="true"]{color:#F5F3FF;font-weight:500}
+      #${TRAJ_ID} .ag-traj-icon-btn{display:grid;place-items:center;width:24px;height:24px;padding:0;border:1px solid rgba(167,139,250,.18);border-radius:8px;background:rgba(255,255,255,.03);color:#c4bfe0;transition:background-color .14s,border-color .14s,color .14s}
+      #${TRAJ_ID} .ag-traj-icon-btn:hover,#${TRAJ_ID} .ag-traj-icon-btn[aria-pressed="true"]{background:rgba(139,92,246,.20);border-color:rgba(167,139,250,.42);color:#f3e8ff}
+      #${TRAJ_ID} .ag-traj-icon-btn svg{width:12.5px;height:12.5px}
+      @keyframes ag-traj-view-fade{from{opacity:.32}to{opacity:1}}
+      #${TRAJ_ID} .ag-traj-stage-fade{animation:ag-traj-view-fade 200ms ease-out both}
+      #${TRAJ_ID} .ag-traj-heatmap-wrap{position:relative}
+      #${TRAJ_ID} .ag-traj-heatmap-tray{position:relative;padding:9px 11px;border-radius:12px;background:rgba(6,5,16,.50);border:1px solid rgba(196,181,253,.09);box-shadow:inset 0 2px 8px rgba(0,0,0,.34)}
+      #${TRAJ_ID} .ag-hm-months{display:grid;grid-template-columns:repeat(30,minmax(0,12px));gap:3.5px;justify-content:center;margin:0 0 5px 19px;height:11px;align-items:end;font-size:9px;line-height:1;color:#777296;user-select:none;pointer-events:none}
+      #${TRAJ_ID} .ag-hm-month-label{white-space:nowrap;overflow:visible;letter-spacing:.01em}
+      #${TRAJ_ID} .ag-hm-body{display:flex;align-items:stretch;justify-content:center;gap:5px}
+      #${TRAJ_ID} .ag-hm-weekdays{display:grid;grid-template-rows:repeat(7,12px);gap:3.5px;width:14px;flex:0 0 14px;font-size:9px;line-height:1;color:#777296;align-items:center;justify-items:end;user-select:none;pointer-events:none}
+      #${TRAJ_ID} .ag-traj-heatmap{display:grid;grid-template-columns:repeat(30,minmax(0,12px));grid-template-rows:repeat(7,12px);grid-auto-flow:column;gap:3.5px;width:100%;max-width:462px;justify-content:center}
+      #${TRAJ_ID} .ag-hm-cell{width:100%;max-width:12px;height:100%;max-height:12px;border-radius:2.5px;box-sizing:border-box;border:none;box-shadow:none;background:rgba(167,139,250,.06);transition:transform .12s ease,box-shadow .12s ease,opacity .16s ease;position:relative}
+      #${TRAJ_ID} .ag-hm-cell[data-level="0"]{background:rgba(167,139,250,.06);box-shadow:none}
+      #${TRAJ_ID} .ag-hm-cell[data-level="1"]{background:rgba(109,40,217,.34);box-shadow:none}
+      #${TRAJ_ID} .ag-hm-cell[data-level="2"]{background:rgba(124,58,237,.56);box-shadow:none}
+      #${TRAJ_ID} .ag-hm-cell[data-level="3"]{background:rgba(155,112,248,.78);box-shadow:none}
+      #${TRAJ_ID} .ag-hm-cell[data-level="4"]{background:#D8C7FF;box-shadow:0 0 5px rgba(167,139,250,.30)}
+      #${TRAJ_ID} .ag-hm-cell[data-today="true"]{outline:1px solid rgba(246,216,147,.75);outline-offset:-1px}
+      #${TRAJ_ID} .ag-hm-cell[data-future="true"]{opacity:.22;pointer-events:none}
+      #${TRAJ_ID} .ag-hm-cell:not([data-future="true"]):hover{transform:scale(1.12);box-shadow:0 0 0 1px rgba(233,213,255,.68);z-index:3}
+      @keyframes ag-hm-col-pulse{0%{opacity:.52}50%{opacity:1}100%{opacity:1}}
+      #${TRAJ_ID} .ag-traj-heatmap.is-refreshing .ag-hm-cell:not([data-future="true"]){animation:ag-hm-col-pulse 220ms ease-out calc(var(--col,0) * 4ms) both}
+      #${TRAJ_ID} .ag-traj-curve-box{position:relative;width:100%;height:121px}
+      #${TRAJ_ID} .ag-traj-curve-svg{display:block;width:100%;height:121px;overflow:visible;cursor:crosshair}
+      #${TRAJ_ID} .ag-curve-grid-line{stroke:rgba(196,181,253,.08);stroke-width:1;stroke-dasharray:2 3}
+      #${TRAJ_ID} .ag-curve-axis-text{fill:#7C779C;font-size:9px;font-variant-numeric:tabular-nums;user-select:none;pointer-events:none}
+      @keyframes ag-curve-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+      #${TRAJ_ID} .ag-curve-line{fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:0;animation:ag-curve-draw 320ms cubic-bezier(.22,1,.36,1) both;filter:drop-shadow(0 0 4px rgba(167,139,250,.32))}
+      #${TRAJ_ID} .ag-curve-area{pointer-events:none}
+      #${TRAJ_ID} .ag-curve-peak-halo{fill:rgba(246,216,147,.22);pointer-events:none}
+      #${TRAJ_ID} .ag-curve-peak{fill:#F6D893;stroke:rgba(15,12,32,.9);stroke-width:1;pointer-events:none}
+      #${TRAJ_ID} .ag-curve-guide{stroke:rgba(196,181,253,.42);stroke-width:1;stroke-dasharray:2.5 2.5;opacity:0;pointer-events:none;transition:opacity 100ms ease}
+      #${TRAJ_ID} .ag-curve-hover-ring{fill:rgba(167,139,250,.22);stroke:rgba(233,213,255,.78);stroke-width:1;opacity:0;pointer-events:none;transition:opacity 100ms ease}
+      #${TRAJ_ID} .ag-curve-hover-dot{fill:#F5F3FF;opacity:0;pointer-events:none;transition:opacity 100ms ease}
+      #${TRAJ_ID} .ag-traj-curve-svg.is-hovering .ag-curve-guide,
+      #${TRAJ_ID} .ag-traj-curve-svg.is-hovering .ag-curve-hover-ring,
+      #${TRAJ_ID} .ag-traj-curve-svg.is-hovering .ag-curve-hover-dot{opacity:1}
+      #${TRAJ_ID} .ag-hm-tip{position:absolute;left:0;top:0;z-index:12;padding:5px 9px;border:1px solid rgba(196,181,253,.28);border-radius:8px;background:rgba(11,9,24,.94);
+        backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#eee8ff;font-size:10px;line-height:1.3;white-space:nowrap;pointer-events:none;opacity:0;transform:translate(-50%,-100%);transition:opacity .12s ease;
+        box-shadow:0 8px 22px rgba(3,2,14,.52);font-variant-numeric:tabular-nums}
+      #${TRAJ_ID} .ag-hm-tip.is-visible{opacity:1}
+      #${TRAJ_ID} .ag-traj-summary{margin-top:11px;padding-top:9px;border-top:1px solid rgba(167,139,250,.14);display:flex;flex-direction:column;gap:7px}
+      #${TRAJ_ID} .ag-traj-hero-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;min-height:20px}
+      #${TRAJ_ID} .ag-traj-hero-metric{display:flex;align-items:baseline;gap:7px}
+      #${TRAJ_ID} .ag-traj-hero-metric strong{font-size:19px;font-weight:650;color:#ede9fe;line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+      #${TRAJ_ID} .ag-traj-hero-metric span{font-size:10.5px;color:#a59fc4}
+      #${TRAJ_ID} .ag-traj-legend{display:inline-flex;align-items:center;gap:3.5px;font-size:9.5px;color:#9b95ba;margin-left:auto}
+      #${TRAJ_ID} .ag-traj-legend i{display:inline-block;width:9px;height:9px;border-radius:2.5px;box-sizing:border-box}
+      #${TRAJ_ID} .ag-traj-legend i[data-level="0"]{background:rgba(167,139,250,.06)}
+      #${TRAJ_ID} .ag-traj-legend i[data-level="1"]{background:rgba(109,40,217,.34)}
+      #${TRAJ_ID} .ag-traj-legend i[data-level="2"]{background:rgba(124,58,237,.56)}
+      #${TRAJ_ID} .ag-traj-legend i[data-level="3"]{background:rgba(155,112,248,.78)}
+      #${TRAJ_ID} .ag-traj-legend i[data-level="4"]{background:#D8C7FF;box-shadow:0 0 5px rgba(167,139,250,.30)}
+      @keyframes ag-traj-meta-fade{from{opacity:.55;transform:translate3d(0,2px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+      #${TRAJ_ID} .ag-traj-meta-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;font-size:10.5px;color:#a8a2c8;font-variant-numeric:tabular-nums}
+      #${TRAJ_ID} .ag-traj-meta-row.is-updating{animation:ag-traj-meta-fade 180ms ease-out both}
+      #${TRAJ_ID} .ag-traj-meta-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;max-width:230px;overflow:hidden;text-overflow:ellipsis}
+      #${TRAJ_ID} .ag-traj-meta-item b{color:#e3ddf9;font-weight:500;overflow:hidden;text-overflow:ellipsis}
+      #${TRAJ_ID} .ag-traj-list{display:flex;flex-direction:column;gap:5px;max-height:210px;overflow:auto;scrollbar-width:thin}
+      #${TRAJ_ID} .ag-traj-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:9px;align-items:center;width:100%;padding:7px 9px;border:1px solid transparent;border-radius:9px;background:rgba(255,255,255,.025);color:#cbd5e1;text-align:left}
+      #${TRAJ_ID} .ag-traj-row:hover{border-color:rgba(167,139,250,.32);background:rgba(139,92,246,.10)}
+      #${TRAJ_ID} .ag-traj-dot{width:6px;height:6px;border-radius:50%;background:#7c8ba3}
+      #${TRAJ_ID} .ag-traj-dot[data-status="active"]{background:#a78bfa;box-shadow:0 0 8px #8b5cf6}
+      #${TRAJ_ID} .ag-traj-dot[data-status="error"]{background:#fb7185}
+      #${TRAJ_ID} .ag-traj-dot[data-status="completed"]{background:#6ee7b7}
+      #${TRAJ_ID} .ag-traj-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:#ebe6fc}
+      #${TRAJ_ID} .ag-traj-detail{display:block;margin-top:2px;color:#938eb2;font-size:9.5px}
+      #${TRAJ_ID} .ag-traj-time{color:#938eb2;font-size:9.5px;white-space:nowrap}
+      #${TRAJ_ID} .ag-traj-empty{padding:14px 4px 6px;color:#a59fc4;font-size:11px;line-height:1.6}
+      @media(max-width:600px){#${TRAJ_ID}{padding:12px}#${TRAJ_ID} .ag-traj-heatmap{gap:3px}#${TRAJ_ID} .ag-traj-hero-metric strong{font-size:17px}}
+      @media(prefers-reduced-motion:reduce){#${TRAJ_ID} *,.ag-home-stage-active.ag-home-entering>*{transition:none!important;animation:none!important}}
       #${TOAST_ID}{position:fixed;left:50%;bottom:34px;transform:translate(-50%,8px);z-index:10003;padding:7px 12px;border:1px solid rgba(196,181,253,.2);border-radius:999px;
         background:rgba(12,14,26,.95);color:#e9eef8;font:500 11px/1.4 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s}
       #${TOAST_ID}.is-visible{opacity:1;transform:translate(-50%,0)}
@@ -359,6 +532,116 @@
     const parsed = parseGrpc(new Uint8Array(await response.arrayBuffer()));
     if (!parsed) throw new Error("empty gRPC payload");
     return parsed;
+  }
+
+  async function fetchTrajectories(force) {
+    if (state.trajLoading) return;
+    if (!force && state.trajLoaded && Date.now() - state.trajLastFetch < 20000) return;
+    const wasLoaded = state.trajLoaded;
+    state.trajLoading = true;
+    state.trajError = "";
+    renderTrajectories();
+    try {
+      const token = window.__AG_STARLIGHT_TOKEN__;
+      const query = "?range=" + encodeURIComponent(state.trajRange) + "&limit=6" + (force ? "&force=1" : "");
+      const response = await fetchWithTimeout(sidecarBase() + "/api/telemetry/trajectories" + query, {
+        cache: "no-store",
+        headers: token ? { "X-Starlight-Token": token } : undefined,
+      }, 5500);
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      if (!data || data.ok !== true) throw new Error(data?.error || "invalid trajectory response");
+      state.trajData = data;
+      state.trajLoaded = true;
+      state.trajLastFetch = Date.now();
+      if (force || !wasLoaded) state.trajShouldWave = true;
+    } catch (error) {
+      state.trajError = error?.message || String(error);
+      state.trajData = null;
+      state.trajLoaded = true;
+    } finally {
+      state.trajLoading = false;
+      renderTrajectories();
+    }
+  }
+
+  async function tryNativeContextCompaction() {
+    const cascadeId = currentId();
+    if (!cascadeId) return { attempted: false, ok: false };
+    try {
+      const payload = await grpcCall("CompactCascade", { cascadeId });
+      if (payload && (payload.error || payload.code === "FAILED_PRECONDITION")) {
+        return { attempted: true, ok: false, error: String(payload.error || payload.code) };
+      }
+      return { attempted: true, ok: true, payload };
+    } catch (error) {
+      return { attempted: true, ok: false, error: error?.message || String(error) };
+    }
+  }
+
+  function clearBrowserTelemetryCache() {
+    let entries = 0;
+    try {
+      const storage = window.localStorage;
+      if (!storage) return entries;
+      const keys = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && SAFE_CACHE_KEY_RE.test(key)) keys.push(key);
+      }
+      keys.forEach((key) => { try { storage.removeItem(key); entries += 1; } catch (error) {} });
+    } catch (error) {}
+    return entries;
+  }
+
+  async function compactCache() {
+    if (state.compacting) return null;
+    state.compacting = true;
+    state.compactFeedback = { kind: "pending", message: text("正在压缩上下文…", "Compacting context…") };
+    renderPopover(buildView(state.session));
+    let result;
+    try {
+      const native = await tryNativeContextCompaction();
+      if (native.ok) {
+        result = { ok: true, mode: "native", message: text("已请求 Antigravity 原生上下文压缩", "Antigravity native context compaction requested") };
+      } else {
+        state.compactFeedback = { kind: "pending", message: text("原生压缩不可用，正在清理本地缓存…", "Native compaction unavailable; clearing local caches…") };
+        renderPopover(buildView(state.session));
+        const token = window.__AG_STARLIGHT_TOKEN__;
+        const response = await fetchWithTimeout(sidecarBase() + "/api/telemetry/compact", {
+          method: "POST",
+          cache: "no-store",
+          headers: Object.assign({ "Content-Type": "application/json" }, token ? { "X-Starlight-Token": token } : {}),
+          body: "{}",
+        }, 8000);
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const data = await response.json();
+        if (!data?.ok) throw new Error(data?.error || "cache compaction failed");
+        const browserEntries = clearBrowserTelemetryCache();
+        const freed = int(data.cleared?.bytesFreed);
+        result = {
+          ok: true,
+          mode: "local",
+          data,
+          message: text("已清理本地遥测与轨迹缓存，释放约 ", "Local telemetry caches cleared; approximately ") + fmtBytes(freed) + (browserEntries ? text("，浏览器缓存 ", ", plus ") + browserEntries + text(" 项", " browser entries") : "") + text("；未压缩模型上下文", ". Model context was not compacted"),
+        };
+      }
+      state.compactFeedback = { kind: "success", message: result.message };
+      state.trajLoaded = false;
+      state.session && (state.session.metaLoaded = false);
+      toast(result.message);
+      return result;
+    } catch (error) {
+      result = { ok: false, error: error?.message || String(error) };
+      state.compactFeedback = { kind: "error", message: text("缓存压缩失败：", "Cache compaction failed: ") + result.error };
+      toast(state.compactFeedback.message);
+      return result;
+    } finally {
+      state.compacting = false;
+      const view = buildView(state.session);
+      if (state.popoverPanel === "context" && view) renderPopover(view);
+      if (state.session) sync(true);
+    }
   }
 
   async function fetchMetadata(session) {
@@ -531,6 +814,7 @@
   }
 
   function hidePanel(force) {
+    if (state.compacting) return;
     if (state.popoverPinned && !force) return;
     state.popoverPanel = "";
     state.popoverAnchor = null;
@@ -699,6 +983,11 @@
     const content = panel === "tokens" ? tokensPanel(view) : panel === "context" ? contextPanel(view) : statsPanel(view);
     pop.innerHTML = content;
     pop.querySelector("[data-tele-copy]")?.addEventListener("click", () => copyPanel(panel, view));
+    pop.querySelector("[data-ag-compact-cache]")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      compactCache();
+    });
     positionPopover();
   }
 
@@ -740,13 +1029,18 @@
       (showCost ? `<div class="ag-pop-cost">${text("缓存已省", "Cache saved")} <strong>~$${cost.cacheSaved.toFixed(2)}</strong> · ${text("估算", "estimated")}</div>` : "");
   }
 
+  function compactCacheControls() {
+    const feedback = state.compactFeedback;
+    return `<div class="ag-compact-cache"><button type="button" class="ag-compact-button" data-ag-compact-cache ${state.compacting ? "disabled" : ""}>${state.compacting ? text("处理中…", "Working…") : text("压缩缓存", "Compact cache")}</button><span class="ag-compact-feedback" role="status" data-kind="${esc(feedback?.kind || "")}">${esc(feedback?.message || text("优先原生压缩；不可用时仅清理本地缓存", "Native compaction first; local cache cleanup as fallback"))}</span></div>`;
+  }
+
   function contextPanel(view) {
     const ctx = view.context;
     if (!ctx) {
       const message = view.generating
         ? text("模型正在生成，完成后显示上下文构成…", "Context breakdown will appear when generation completes…")
         : text("上下文数据尚未就绪", "Context data is not ready yet");
-      return panelHead(text("上下文已用", "Context used"), "", "") + `<div class="ag-pop-empty">${message}</div>`;
+      return panelHead(text("上下文已用", "Context used"), "", "") + `<div class="ag-pop-empty">${message}</div>` + compactCacheControls();
     }
     const system = int(ctx.system);
     const tools = int(ctx.tools);
@@ -759,7 +1053,8 @@
       `<div class="ag-ctx-track">${segment(system, CONTEXT_COLORS.system)}${segment(tools, CONTEXT_COLORS.tools)}${segment(messages, CONTEXT_COLORS.messages)}</div>` +
       `<div class="ag-legend"><span class="ag-legend-name"><i style="background:${CONTEXT_COLORS.system}"></i>${text("系统提示词", "System prompt")}</span><strong>${fmtInt(system)}</strong></div>` +
       `<div class="ag-legend"><span class="ag-legend-name"><i style="background:${CONTEXT_COLORS.tools}"></i>${text("工具定义", "Tool definitions")}</span><strong>${fmtInt(tools)}</strong></div>` +
-      `<div class="ag-legend"><span class="ag-legend-name"><i style="background:${CONTEXT_COLORS.messages}"></i>${text("对话消息", "Chat messages")}</span><strong>${fmtInt(messages)}</strong></div>`;
+      `<div class="ag-legend"><span class="ag-legend-name"><i style="background:${CONTEXT_COLORS.messages}"></i>${text("对话消息", "Chat messages")}</span><strong>${fmtInt(messages)}</strong></div>` +
+      compactCacheControls();
   }
 
   function positionPopover() {
@@ -861,7 +1156,850 @@
     if (dateNode) dateNode.textContent = date;
   }
 
+  function isDefaultConversationView() {
+    if (currentId()) return false;
+    const input = composer();
+    if (!input || input.closest('[data-testid="overview-panel"], [data-testid="side-question-panel"]')) return false;
+    const conversation = document.querySelector('[data-testid="conversation-view"]');
+    if (conversation && conversation.getBoundingClientRect().height > 160) return false;
+    return input.getBoundingClientRect().width > 160;
+  }
+
+  function trajectoryTime(value) {
+    const date = new Date(value || "");
+    if (!Number.isFinite(date.getTime())) return "—";
+    const delta = Date.now() - date.getTime();
+    if (delta >= 0 && delta < 3600000) return Math.max(0, Math.floor(delta / 60000)) + text(" 分钟前", "m ago");
+    if (delta >= 0 && delta < 86400000) return Math.floor(delta / 3600000) + text(" 小时前", "h ago");
+    return date.toLocaleDateString(isEn() ? "en-US" : "zh-CN", { month: "short", day: "numeric" });
+  }
+
+  function trajectoryStatus(value) {
+    return ({ active: text("活跃", "active"), completed: text("已完成", "completed"), pending: text("待处理", "pending"), error: text("异常", "error"), unknown: text("未知", "unknown") })[value] || text("未知", "unknown");
+  }
+
+  function clearHomeStage() {
+    if (state.homeEnterTimer) {
+      clearTimeout(state.homeEnterTimer);
+      state.homeEnterTimer = 0;
+    }
+    if (state.homeStageParent) {
+      state.homeStageParent.classList.remove("ag-home-stage-active", "ag-home-entering");
+      state.homeStageParent = null;
+    }
+    document.querySelectorAll(".ag-home-stage-active, .ag-home-entering").forEach((el) => {
+      el.classList.remove("ag-home-stage-active", "ag-home-entering");
+    });
+    state.homeEnteredOnce = false;
+  }
+
+  function formatModelName(raw) {
+    const source = String(raw || "").trim();
+    if (!source) return "—";
+    if (!/[-_]/.test(source)) return source;
+    const tierMap = {
+      xhigh: "XHigh",
+      "extra-high": "Extra High",
+      extra: "Extra",
+      high: "High",
+      medium: "Medium",
+      med: "Medium",
+      low: "Low",
+      minimal: "Minimal",
+      min: "Minimal",
+      max: "Max",
+    };
+    const tokens = source
+      .replace(/_/g, "-")
+      .split("-")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cleaned = [];
+    let tierLabel = "";
+    for (let i = 0; i < tokens.length; i += 1) {
+      const low = tokens[i].toLowerCase();
+      if (low === "tiered" || low === "preview" || low === "exp" || low === "latest" || low === "agy") continue;
+      if (i === tokens.length - 1 && tierMap[low]) {
+        tierLabel = tierMap[low];
+        continue;
+      }
+      if (low === "extra" && i === tokens.length - 2 && tokens[i + 1].toLowerCase() === "high") {
+        tierLabel = "Extra High";
+        i += 1;
+        continue;
+      }
+      cleaned.push(tokens[i]);
+    }
+    const merged = [];
+    for (let i = 0; i < cleaned.length; i += 1) {
+      const cur = cleaned[i];
+      if (/^\d+$/.test(cur) && i + 1 < cleaned.length && /^\d+$/.test(cleaned[i + 1])) {
+        merged.push(cur + "." + cleaned[i + 1]);
+        i += 1;
+      } else {
+        merged.push(cur);
+      }
+    }
+    const brandMap = { gpt: "GPT", oss: "OSS", ai: "AI", pro: "Pro", flash: "Flash", mini: "Mini", nano: "Nano", ultra: "Ultra" };
+    const formatted = merged.map((tok) => {
+      const low = tok.toLowerCase();
+      if (/^\d+(?:\.\d+)?$/.test(tok)) return tok;
+      if (brandMap[low]) return brandMap[low];
+      if (/^[0-9]+[a-z]+$/i.test(tok)) return tok.toUpperCase();
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    }).join(" ");
+    if (!formatted) return source;
+    return tierLabel ? `${formatted} (${tierLabel})` : formatted;
+  }
+
+  function localDateKey(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + d;
+  }
+
+  function buildHeatmapCells(summary) {
+    const buckets = Array.isArray(summary?.heatmapBuckets)
+      ? summary.heatmapBuckets
+      : (Array.isArray(summary?.dailyBuckets) ? summary.dailyBuckets : []);
+    const byDate = new Map();
+    buckets.forEach((entry) => {
+      if (!entry || !entry.date) return;
+      const key = String(entry.date);
+      const prev = byDate.get(key) || { count: 0, tokens: 0 };
+      prev.count += int(entry.count);
+      prev.tokens += int(entry.tokens);
+      byDate.set(key, prev);
+    });
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayKey = localDateKey(today);
+    const todayMs = today.getTime();
+    // 对齐至真实周一～周日 26 周（7 行 × 26 列 = 182 格），左侧 一/三/五 标尺与真实星期一一对应
+    const monOffset = (today.getDay() + 6) % 7;
+    const gridStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - monOffset - (HEATMAP_WEEKS - 1) * 7);
+    const cells = [];
+    for (let i = 0; i < HEATMAP_DAYS; i += 1) {
+      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const key = localDateKey(d);
+      const isFuture = d.getTime() > todayMs;
+      const info = isFuture ? { count: 0, tokens: 0 } : (byDate.get(key) || { count: 0, tokens: 0 });
+      cells.push({
+        date: key,
+        month: d.getMonth() + 1,
+        count: info.count,
+        tokens: info.tokens,
+        today: key === todayKey,
+        future: isFuture,
+      });
+    }
+    const useTokens = cells.some((c) => !c.future && c.tokens > 0);
+    const metricOf = (c) => (c.future ? 0 : (useTokens ? (c.tokens > 0 ? c.tokens : c.count) : c.count));
+    const activeValues = cells.map(metricOf).filter((v) => v > 0).sort((a, b) => a - b);
+    const quantile = (ratio) => activeValues[Math.min(activeValues.length - 1, Math.floor((activeValues.length - 1) * ratio))];
+    const q1 = activeValues.length ? quantile(0.25) : 0;
+    const q2 = activeValues.length ? quantile(0.5) : 0;
+    const q3 = activeValues.length ? quantile(0.75) : 0;
+    cells.forEach((cell) => {
+      const v = metricOf(cell);
+      if (cell.future || v <= 0) cell.level = 0;
+      else if (activeValues.length === 1 || v > q3) cell.level = 4;
+      else if (v > q2) cell.level = 3;
+      else if (v > q1) cell.level = 2;
+      else cell.level = 1;
+    });
+    return cells;
+  }
+
+  function buildHeatmapMonthHeader(cells) {
+    const enMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const labels = new Array(HEATMAP_WEEKS).fill("");
+    let prevMonth = -1;
+    let lastLabeledCol = -99;
+    for (let col = 0; col < HEATMAP_WEEKS; col += 1) {
+      const firstCell = cells[col * 7];
+      if (!firstCell) continue;
+      const m = firstCell.month;
+      if (m !== prevMonth) {
+        if (col === 0 || col - lastLabeledCol >= 2) {
+          labels[col] = isEn() ? (enMonths[m - 1] || String(m)) : `${m}月`;
+          lastLabeledCol = col;
+        }
+        prevMonth = m;
+      }
+    }
+    return `<div class="ag-hm-months" aria-hidden="true">${labels.map((lbl) => `<span class="ag-hm-month-label">${esc(lbl)}</span>`).join("")}</div>`;
+  }
+
+  function parseLocalDateKey(key) {
+    const m = String(key || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+
+  function shortDateLabel(dateObj) {
+    return (dateObj.getMonth() + 1) + "/" + dateObj.getDate();
+  }
+
+  function buildUsageCurveSeries(summary, rangeKey) {
+    const primary = Array.isArray(summary?.dailyBuckets) ? summary.dailyBuckets : [];
+    const fallback = Array.isArray(summary?.heatmapBuckets) ? summary.heatmapBuckets : [];
+    const byDate = new Map();
+    const ingest = (list) => {
+      list.forEach((entry) => {
+        if (!entry || !entry.date) return;
+        const key = String(entry.date);
+        const cur = byDate.get(key) || { count: 0, tokens: 0 };
+        cur.count += int(entry.count);
+        cur.tokens += int(entry.tokens);
+        byDate.set(key, cur);
+      });
+    };
+    if (primary.length) ingest(primary);
+    else if (fallback.length) ingest(fallback);
+
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const buildDailySpan = (daysCount) => {
+      const out = [];
+      for (let offset = daysCount - 1; offset >= 0; offset -= 1) {
+        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+        const key = localDateKey(d);
+        const info = byDate.get(key) || { count: 0, tokens: 0 };
+        out.push({
+          date: key,
+          axisLabel: shortDateLabel(d),
+          tipLabel: key,
+          tokens: info.tokens,
+          count: info.count,
+        });
+      }
+      return out;
+    };
+
+    if (rangeKey === "7d") return { granularity: "day", points: buildDailySpan(7) };
+    if (rangeKey === "30d") return { granularity: "day", points: buildDailySpan(30) };
+
+    // 全部模式：从最早有记录日到今日连续补齐，超过 60 天自动按自然周聚合求和
+    const sortedKeys = Array.from(byDate.keys()).sort();
+    let startDate = sortedKeys.length ? parseLocalDateKey(sortedKeys[0]) : null;
+    if (!startDate || startDate.getTime() > today.getTime()) {
+      return { granularity: "day", points: buildDailySpan(30) };
+    }
+    const maxSpanStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 364);
+    if (startDate.getTime() < maxSpanStart.getTime()) startDate = maxSpanStart;
+    const totalDays = Math.max(1, Math.round((today.getTime() - startDate.getTime()) / 86400000) + 1);
+    if (totalDays <= 60) {
+      return { granularity: "day", points: buildDailySpan(Math.max(7, totalDays)) };
+    }
+
+    const rawDays = buildDailySpan(totalDays);
+    const weeks = new Map();
+    rawDays.forEach((item) => {
+      const d = parseLocalDateKey(item.date);
+      if (!d) return;
+      const monOffset = (d.getDay() + 6) % 7;
+      const weekStart = new Date(d.getFullYear(), d.getMonth(), d.getDate() - monOffset);
+      const weekEnd = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6);
+      const wkKey = localDateKey(weekStart);
+      let entry = weeks.get(wkKey);
+      if (!entry) {
+        const endClamped = weekEnd.getTime() > today.getTime() ? today : weekEnd;
+        const endStr = String(endClamped.getMonth() + 1).padStart(2, "0") + "-" + String(endClamped.getDate()).padStart(2, "0");
+        entry = {
+          date: wkKey,
+          axisLabel: shortDateLabel(weekStart),
+          tipLabel: `${wkKey} ~ ${endStr}`,
+          tokens: 0,
+          count: 0,
+        };
+        weeks.set(wkKey, entry);
+      }
+      entry.tokens += item.tokens;
+      entry.count += item.count;
+    });
+    return {
+      granularity: "week",
+      points: Array.from(weeks.keys()).sort().map((k) => weeks.get(k)),
+    };
+  }
+
+  function monotoneCubicPath(points, minY, maxY) {
+    if (!points || !points.length) return "";
+    const n = points.length;
+    const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+    if (n === 1) {
+      const p = points[0];
+      return `M ${p.x.toFixed(2)} ${clampY(p.y).toFixed(2)}`;
+    }
+    const d = new Array(n - 1);
+    const h = new Array(n - 1);
+    for (let i = 0; i < n - 1; i += 1) {
+      h[i] = Math.max(0.001, points[i + 1].x - points[i].x);
+      d[i] = (points[i + 1].y - points[i].y) / h[i];
+    }
+    const m = new Array(n).fill(0);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i += 1) {
+      if (d[i - 1] * d[i] <= 0) {
+        m[i] = 0;
+      } else {
+        const w1 = 2 * h[i] + h[i - 1];
+        const w2 = h[i] + 2 * h[i - 1];
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
+    for (let i = 0; i < n - 1; i += 1) {
+      if (Math.abs(d[i]) < 1e-9) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const a = m[i] / d[i];
+        const b = m[i + 1] / d[i];
+        const sq = a * a + b * b;
+        if (sq > 9) {
+          const tau = 3 / Math.sqrt(sq);
+          m[i] = tau * a * d[i];
+          m[i + 1] = tau * b * d[i];
+        }
+      }
+    }
+    let path = `M ${points[0].x.toFixed(2)} ${clampY(points[0].y).toFixed(2)}`;
+    for (let i = 0; i < n - 1; i += 1) {
+      const p0 = points[i];
+      const p1 = points[i + 1];
+      const step = h[i] / 3;
+      const cp1x = p0.x + step;
+      const cp1y = clampY(p0.y + m[i] * step);
+      const cp2x = p1.x - step;
+      const cp2y = clampY(p1.y - m[i + 1] * step);
+      path += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p1.x.toFixed(2)} ${clampY(p1.y).toFixed(2)}`;
+    }
+    return path;
+  }
+
+  function renderUsageCurve(summary) {
+    const series = buildUsageCurveSeries(summary, state.trajRange);
+    const rawPts = series.points;
+    const W = 520;
+    const H = 121;
+    const padLeft = 36;
+    const padRight = 10;
+    const padTop = 14;
+    const padBottom = 20;
+    const plotW = W - padLeft - padRight;
+    const plotH = H - padTop - padBottom;
+    const baseY = padTop + plotH;
+
+    const useTokens = rawPts.some((pt) => pt.tokens > 0);
+    const valOf = (pt) => (useTokens ? pt.tokens : pt.count);
+    const rawMax = rawPts.reduce((acc, pt) => Math.max(acc, valOf(pt)), 0);
+    const yMax = rawMax > 0 ? rawMax : 1;
+
+    const coords = rawPts.map((pt, idx) => {
+      const ratioX = rawPts.length > 1 ? idx / (rawPts.length - 1) : 0.5;
+      const v = valOf(pt);
+      const x = padLeft + ratioX * plotW;
+      const y = baseY - (v / yMax) * plotH;
+      return { ...pt, x, y, value: v };
+    });
+    state.curvePoints = coords;
+    state.curvePlotBox = { W, H, padLeft, padRight, padTop, baseY };
+
+    const linePath = monotoneCubicPath(coords, padTop, baseY);
+    const areaPath = coords.length
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(2)} ${baseY.toFixed(2)} L ${coords[0].x.toFixed(2)} ${baseY.toFixed(2)} Z`
+      : "";
+
+    let peakPt = null;
+    if (rawMax > 0) {
+      coords.forEach((pt) => {
+        if (!peakPt || pt.value > peakPt.value) peakPt = pt;
+      });
+    }
+
+    const yTicks = [
+      { y: padTop, label: rawMax > 0 ? compact(yMax) : "0" },
+      { y: padTop + plotH / 2, label: rawMax > 0 ? compact(Math.round(yMax / 2)) : "" },
+      { y: baseY, label: "0" },
+    ];
+    const gridLinesHtml = yTicks.map((tk) =>
+      `<line class="ag-curve-grid-line" x1="${padLeft}" y1="${tk.y.toFixed(1)}" x2="${W - padRight}" y2="${tk.y.toFixed(1)}"/>` +
+      (tk.label ? `<text class="ag-curve-axis-text" x="${padLeft - 6}" y="${(tk.y + 3).toFixed(1)}" text-anchor="end">${esc(tk.label)}</text>` : "")
+    ).join("");
+
+    const xTickIndices = [];
+    if (coords.length <= 7) {
+      for (let i = 0; i < coords.length; i += 1) xTickIndices.push(i);
+    } else {
+      const targetTicks = 5;
+      for (let k = 0; k < targetTicks; k += 1) {
+        const idx = Math.round((k * (coords.length - 1)) / (targetTicks - 1));
+        if (!xTickIndices.includes(idx)) xTickIndices.push(idx);
+      }
+    }
+    const xTicksHtml = xTickIndices.map((idx, pos) => {
+      const pt = coords[idx];
+      const anchor = pos === 0 ? "start" : (pos === xTickIndices.length - 1 ? "end" : "middle");
+      return `<text class="ag-curve-axis-text" x="${pt.x.toFixed(1)}" y="${H - 4}" text-anchor="${anchor}">${esc(pt.axisLabel)}</text>`;
+    }).join("");
+
+    const peakHtml = peakPt
+      ? `<circle class="ag-curve-peak-halo" cx="${peakPt.x.toFixed(2)}" cy="${peakPt.y.toFixed(2)}" r="5.2"/>` +
+        `<circle class="ag-curve-peak" data-curve-peak="true" cx="${peakPt.x.toFixed(2)}" cy="${peakPt.y.toFixed(2)}" r="2.5"/>`
+      : "";
+
+    const gradSuffix = `${state.trajRange}-${coords.length}`;
+    const aria = text("Token 用量趋势曲线", "Token usage trend curve");
+    return `<div class="ag-traj-heatmap-wrap ag-traj-stage-fade">` +
+      `<div class="ag-traj-heatmap-tray">` +
+        `<div class="ag-traj-curve-box">` +
+          `<svg class="ag-traj-curve-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}" data-curve-granularity="${series.granularity}" data-curve-points="${coords.length}">` +
+            `<defs>` +
+              `<linearGradient id="ag-curve-stroke-${gradSuffix}" x1="0%" y1="0%" x2="100%" y2="0%">` +
+                `<stop offset="0%" stop-color="#7C3AED"/>` +
+                `<stop offset="52%" stop-color="#A78BFA"/>` +
+                `<stop offset="100%" stop-color="#E9D5FF"/>` +
+              `</linearGradient>` +
+              `<linearGradient id="ag-curve-fill-${gradSuffix}" x1="0%" y1="0%" x2="0%" y2="100%">` +
+                `<stop offset="0%" stop-color="rgba(139, 92, 246, 0.30)"/>` +
+                `<stop offset="100%" stop-color="rgba(124, 58, 237, 0.02)"/>` +
+              `</linearGradient>` +
+            `</defs>` +
+            gridLinesHtml +
+            `<path class="ag-curve-area" d="${areaPath}" fill="url(#ag-curve-fill-${gradSuffix})"/>` +
+            `<path class="ag-curve-line" d="${linePath}" pathLength="1" stroke="url(#ag-curve-stroke-${gradSuffix})"/>` +
+            peakHtml +
+            `<line class="ag-curve-guide" x1="0" y1="${padTop}" x2="0" y2="${baseY}"/>` +
+            `<circle class="ag-curve-hover-ring" cx="0" cy="0" r="5.2"/>` +
+            `<circle class="ag-curve-hover-dot" cx="0" cy="0" r="2.5"/>` +
+            xTicksHtml +
+          `</svg>` +
+        `</div>` +
+      `</div>` +
+      `<div class="ag-hm-tip" role="tooltip"></div>` +
+    `</div>`;
+  }
+
+  function renderTrajectorySummary(summary, initialNums) {
+    const totalTokens = initialNums ? initialNums.totalTokens : int(summary.totalTokens);
+    const totalTraj = initialNums ? initialNums.totalTrajectories : int(summary.totalTrajectories);
+    const totalMessages = initialNums ? initialNums.totalMessages : int(summary.totalMessages);
+    const streakDays = int(summary.activeStreakDays);
+    const rawModel = summary.topModel ? String(summary.topModel) : "";
+    const topModelDisplay = rawModel ? formatModelName(rawModel) : "—";
+    const peakHour = summary.peakHour != null && Number.isFinite(Number(summary.peakHour))
+      ? String(Math.max(0, Math.min(23, Math.round(Number(summary.peakHour))))).padStart(2, "0") + ":00"
+      : "—";
+    const legend = `<div class="ag-traj-legend" aria-hidden="true"><span>${text("少", "Less")}</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>${text("多", "More")}</span></div>`;
+    return `<div class="ag-traj-summary">` +
+      `<div class="ag-traj-hero-row"><div class="ag-traj-hero-metric"><strong data-traj-total-tokens>${compact(totalTokens)}</strong><span>${text("累计消耗 Tokens", "Total Tokens")}</span></div>${legend}</div>` +
+      `<div class="ag-traj-meta-row">` +
+        `<span class="ag-traj-meta-item">${text("轨迹", "Trajectories")} <b data-traj-total-count>${totalTraj}</b></span>` +
+        `<span class="ag-traj-meta-item">${text("消息", "Messages")} <b data-traj-total-messages>${totalMessages}</b></span>` +
+        `<span class="ag-traj-meta-item">${text("连续活跃", "Streak")} <b data-traj-streak>${streakDays}${text(" 天", "d")}</b></span>` +
+        `<span class="ag-traj-meta-item" title="${esc(rawModel || "—")}">${text("主力模型", "Top model")} <b data-traj-top-model title="${esc(rawModel || "—")}">${esc(topModelDisplay)}</b></span>` +
+        `<span class="ag-traj-meta-item">${text("高峰", "Peak")} <b data-traj-peak-hour>${esc(peakHour)}</b></span>` +
+      `</div>` +
+    `</div>`;
+  }
+
+  function syncSegmentedIndicator(box, indicator, activeBtn) {
+    if (!box || !indicator || !activeBtn) return;
+    const left = activeBtn.offsetLeft;
+    const width = activeBtn.offsetWidth;
+    if (width > 0) {
+      indicator.style.width = width + "px";
+      indicator.style.transform = `translate3d(${left}px, 0, 0)`;
+      indicator.classList.add("is-ready");
+    }
+  }
+
+  function syncRangeIndicator(panel) {
+    if (!panel) return;
+    const rangeBox = panel.querySelector(".ag-traj-range");
+    syncSegmentedIndicator(
+      rangeBox,
+      rangeBox?.querySelector(".ag-traj-range-indicator"),
+      rangeBox?.querySelector(`[data-traj-range="${state.trajRange}"]`)
+    );
+    const modeBox = panel.querySelector(".ag-traj-mode");
+    const activeMode = state.trajView === "list" ? null : state.trajChartMode;
+    const modeInd = modeBox?.querySelector(".ag-traj-mode-indicator");
+    if (modeInd) {
+      if (activeMode) {
+        syncSegmentedIndicator(modeBox, modeInd, modeBox?.querySelector(`[data-traj-mode="${activeMode}"]`));
+      } else {
+        modeInd.classList.remove("is-ready");
+      }
+    }
+  }
+
+  function animateSummaryCounters(panel, target) {
+    if (state.counterRaf) {
+      cancelAnimationFrame(state.counterRaf);
+      state.counterRaf = 0;
+    }
+    const tokNode = panel.querySelector("[data-traj-total-tokens]");
+    const cntNode = panel.querySelector("[data-traj-total-count]");
+    const msgNode = panel.querySelector("[data-traj-total-messages]");
+    const metaRow = panel.querySelector(".ag-traj-meta-row");
+    const reduceMotion = document.hidden || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const from = state.displayedMetrics;
+    const changed = state.hasDisplayedMetrics && (
+      from.totalTokens !== target.totalTokens ||
+      from.totalTrajectories !== target.totalTrajectories ||
+      from.totalMessages !== target.totalMessages
+    );
+
+    const commit = (vals) => {
+      if (tokNode) tokNode.textContent = compact(vals.totalTokens);
+      if (cntNode) cntNode.textContent = String(int(vals.totalTrajectories));
+      if (msgNode) msgNode.textContent = String(int(vals.totalMessages));
+    };
+
+    if (!changed || reduceMotion) {
+      commit(target);
+      state.displayedMetrics = { ...target };
+      state.hasDisplayedMetrics = true;
+      return;
+    }
+
+    if (metaRow) {
+      metaRow.classList.remove("is-updating");
+      void metaRow.offsetWidth;
+      metaRow.classList.add("is-updating");
+    }
+
+    const startVals = { ...from };
+    const startAt = performance.now();
+    const durationMs = 260;
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+      const eased = 1 - Math.pow(1 - t, 3);
+      const cur = {
+        totalTokens: Math.round(startVals.totalTokens + (target.totalTokens - startVals.totalTokens) * eased),
+        totalTrajectories: Math.round(startVals.totalTrajectories + (target.totalTrajectories - startVals.totalTrajectories) * eased),
+        totalMessages: Math.round(startVals.totalMessages + (target.totalMessages - startVals.totalMessages) * eased),
+      };
+      commit(cur);
+      if (t < 1) {
+        state.counterRaf = requestAnimationFrame(step);
+      } else {
+        state.counterRaf = 0;
+        state.displayedMetrics = { ...target };
+        state.hasDisplayedMetrics = true;
+      }
+    };
+    state.counterRaf = requestAnimationFrame(step);
+  }
+
+  function ensureTrajectoryShell(panel) {
+    if (panel.dataset.agShellReady === "1") return;
+    panel.dataset.agShellReady = "1";
+    const modeLabels = [["grid", text("格子", "Grid")], ["curve", text("曲线", "Curve")]];
+    const rangeLabels = [["7d", text("7天", "7d")], ["30d", text("30天", "30d")], ["all", text("全部", "All")]];
+    panel.innerHTML =
+      `<div class="ag-traj-head">` +
+        `<div class="ag-traj-title"><span class="ag-traj-title-star" aria-hidden="true">✦</span><span data-traj-heading>${text("活跃轨迹", "Active trajectories")}</span></div>` +
+        `<div class="ag-traj-mode" role="group" aria-label="${text("图表视图", "Chart view")}">` +
+          `<span class="ag-traj-mode-indicator" aria-hidden="true"></span>` +
+          modeLabels.map(([key, label]) => `<button type="button" data-traj-mode="${key}" aria-pressed="${state.trajView === key}">${label}</button>`).join("") +
+        `</div>` +
+        `<div class="ag-traj-range" role="group" aria-label="${text("时间范围", "Time range")}">` +
+          `<span class="ag-traj-range-indicator" aria-hidden="true"></span>` +
+          rangeLabels.map(([key, label]) => `<button type="button" data-traj-range="${key}" aria-pressed="${state.trajRange === key}">${label}</button>`).join("") +
+        `</div>` +
+        `<button type="button" class="ag-traj-icon-btn ag-traj-view-btn" data-traj-view-toggle aria-pressed="false"></button>` +
+        `<button type="button" class="ag-traj-icon-btn ag-traj-refresh" data-traj-refresh>↻</button>` +
+      `</div>` +
+      `<div class="ag-traj-body-slot"></div>` +
+      `<div class="ag-traj-summary-slot"></div>`;
+
+    panel.querySelectorAll("[data-traj-mode]").forEach((button) => button.addEventListener("click", () => {
+      const nextMode = button.dataset.trajMode;
+      if (nextMode !== "grid" && nextMode !== "curve") return;
+      state.trajChartMode = nextMode;
+      saveChartMode(nextMode);
+      if (state.trajView !== nextMode) {
+        state.trajView = nextMode;
+        renderTrajectories();
+      } else {
+        updateTrajectoryHead(panel);
+      }
+    }));
+    panel.querySelectorAll("[data-traj-range]").forEach((button) => button.addEventListener("click", () => {
+      const nextRange = button.dataset.trajRange;
+      if (!nextRange || nextRange === state.trajRange) return;
+      state.trajRange = nextRange;
+      state.trajLoaded = false;
+      updateTrajectoryHead(panel);
+      fetchTrajectories(false);
+    }));
+    panel.querySelector("[data-traj-view-toggle]")?.addEventListener("click", () => {
+      state.trajView = state.trajView === "list" ? state.trajChartMode : "list";
+      renderTrajectories();
+    });
+    panel.querySelector("[data-traj-refresh]")?.addEventListener("click", () => fetchTrajectories(true));
+
+    const bodySlot = panel.querySelector(".ag-traj-body-slot");
+    bodySlot?.addEventListener("click", (event) => {
+      const rowBtn = event.target.closest?.("[data-traj-id]");
+      if (!rowBtn) return;
+      const id = rowBtn.dataset.trajId;
+      if (!/^[0-9a-f-]{8,}$/i.test(id || "")) return;
+      const project = new URLSearchParams(location.search).get("project");
+      location.assign("/c/" + encodeURIComponent(id) + (project ? "?project=" + encodeURIComponent(project) : ""));
+    });
+    bodySlot?.addEventListener("pointerover", (event) => {
+      const cell = event.target.closest?.(".ag-hm-cell");
+      if (!cell || cell.dataset.future === "true") return;
+      const heatmapWrap = panel.querySelector(".ag-traj-heatmap-wrap");
+      const tipEl = panel.querySelector(".ag-hm-tip");
+      if (!heatmapWrap || !tipEl) return;
+      const wrapRect = heatmapWrap.getBoundingClientRect();
+      const cellRect = cell.getBoundingClientRect();
+      tipEl.textContent = cell.getAttribute("aria-label") || cell.getAttribute("title") || "";
+      const rawLeft = cellRect.left - wrapRect.left + cellRect.width / 2;
+      const clampedLeft = Math.max(76, Math.min(wrapRect.width - 76, rawLeft));
+      tipEl.style.left = clampedLeft + "px";
+      tipEl.style.top = Math.max(0, cellRect.top - wrapRect.top - 6) + "px";
+      tipEl.classList.add("is-visible");
+    });
+    bodySlot?.addEventListener("pointermove", (event) => {
+      const svg = event.target.closest?.(".ag-traj-curve-svg");
+      if (!svg || !state.curvePoints.length || !state.curvePlotBox) return;
+      const svgRect = svg.getBoundingClientRect();
+      if (!svgRect.width || !svgRect.height) return;
+      const { W, H } = state.curvePlotBox;
+      const viewX = ((event.clientX - svgRect.left) / svgRect.width) * W;
+      let best = state.curvePoints[0];
+      let bestDist = Math.abs(best.x - viewX);
+      for (let i = 1; i < state.curvePoints.length; i += 1) {
+        const dist = Math.abs(state.curvePoints[i].x - viewX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = state.curvePoints[i];
+        }
+      }
+      const guide = svg.querySelector(".ag-curve-guide");
+      const ring = svg.querySelector(".ag-curve-hover-ring");
+      const dot = svg.querySelector(".ag-curve-hover-dot");
+      if (guide) {
+        guide.setAttribute("x1", best.x.toFixed(2));
+        guide.setAttribute("x2", best.x.toFixed(2));
+      }
+      if (ring) {
+        ring.setAttribute("cx", best.x.toFixed(2));
+        ring.setAttribute("cy", best.y.toFixed(2));
+      }
+      if (dot) {
+        dot.setAttribute("cx", best.x.toFixed(2));
+        dot.setAttribute("cy", best.y.toFixed(2));
+      }
+      svg.classList.add("is-hovering");
+      const heatmapWrap = panel.querySelector(".ag-traj-heatmap-wrap");
+      const tipEl = panel.querySelector(".ag-hm-tip");
+      if (heatmapWrap && tipEl) {
+        const wrapRect = heatmapWrap.getBoundingClientRect();
+        const px = svgRect.left - wrapRect.left + (best.x / W) * svgRect.width;
+        const py = svgRect.top - wrapRect.top + (best.y / H) * svgRect.height;
+        tipEl.textContent = `${best.tipLabel} · ${compact(best.tokens)} tok · ${best.count}${text(" 步", " steps")}`;
+        tipEl.style.left = Math.max(82, Math.min(wrapRect.width - 82, px)) + "px";
+        tipEl.style.top = Math.max(2, py - 8) + "px";
+        tipEl.classList.add("is-visible");
+      }
+    });
+    bodySlot?.addEventListener("pointerleave", () => {
+      panel.querySelector(".ag-traj-curve-svg")?.classList.remove("is-hovering");
+      panel.querySelector(".ag-hm-tip")?.classList.remove("is-visible");
+    });
+  }
+
+  function updateTrajectoryHead(panel) {
+    const heading = panel.querySelector("[data-traj-heading]");
+    if (heading) heading.textContent = text("活跃轨迹", "Active trajectories");
+    const modeLabels = { grid: text("格子", "Grid"), curve: text("曲线", "Curve") };
+    panel.querySelectorAll("[data-traj-mode]").forEach((button) => {
+      const key = button.dataset.trajMode;
+      if (modeLabels[key]) button.textContent = modeLabels[key];
+      button.setAttribute("aria-pressed", String(state.trajView === key));
+    });
+    const labels = { "7d": text("7天", "7d"), "30d": text("30天", "30d"), "all": text("全部", "All") };
+    panel.querySelectorAll("[data-traj-range]").forEach((button) => {
+      const key = button.dataset.trajRange;
+      if (labels[key]) button.textContent = labels[key];
+      button.setAttribute("aria-pressed", String(state.trajRange === key));
+    });
+    const isList = state.trajView === "list";
+    const viewBtn = panel.querySelector("[data-traj-view-toggle]");
+    if (viewBtn) {
+      const viewTitle = isList ? text("返回图表视图", "Back to chart view") : text("切换为轨迹列表", "Switch to trajectory list");
+      viewBtn.setAttribute("aria-pressed", String(isList));
+      viewBtn.setAttribute("aria-label", viewTitle);
+      viewBtn.title = viewTitle;
+      viewBtn.innerHTML = isList
+        ? `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="3.5" height="3.5" rx="1"/><rect x="6.5" y="2" width="3.5" height="3.5" rx="1"/><rect x="11" y="2" width="3.5" height="3.5" rx="1"/><rect x="2" y="6.5" width="3.5" height="3.5" rx="1"/><rect x="6.5" y="6.5" width="3.5" height="3.5" rx="1"/><rect x="11" y="6.5" width="3.5" height="3.5" rx="1"/><rect x="2" y="11" width="3.5" height="3.5" rx="1"/><rect x="6.5" y="11" width="3.5" height="3.5" rx="1"/><rect x="11" y="11" width="3.5" height="3.5" rx="1"/></svg>`
+        : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h10"/></svg>`;
+    }
+    const refreshBtn = panel.querySelector("[data-traj-refresh]");
+    if (refreshBtn) {
+      refreshBtn.setAttribute("aria-label", text("刷新轨迹", "Refresh trajectories"));
+      refreshBtn.title = text("刷新轨迹（穿透缓存）", "Refresh trajectories");
+      refreshBtn.textContent = state.trajLoading ? "…" : "↻";
+    }
+    syncRangeIndicator(panel);
+  }
+
+  function renderTrajectories() {
+    let panel = document.getElementById(TRAJ_ID);
+    if (!isDefaultConversationView() || cfg().activeTrajectories === false) {
+      panel?.remove();
+      clearHomeStage();
+      state.trajRenderSig = "";
+      state.hasDisplayedMetrics = false;
+      return;
+    }
+    const input = composer();
+    const parent = input?.parentElement;
+    if (!input || !parent) return;
+    if (!panel) {
+      panel = document.createElement("section");
+      panel.id = TRAJ_ID;
+      panel.setAttribute("data-ag-trajectories-panel", "true");
+      panel.setAttribute("aria-label", text("活跃轨迹", "Active trajectories"));
+    }
+    if (panel.parentElement !== parent || panel.nextElementSibling !== input) {
+      parent.insertBefore(panel, input);
+    }
+    if (state.homeStageParent && state.homeStageParent !== parent) {
+      state.homeStageParent.classList.remove("ag-home-stage-active", "ag-home-entering");
+    }
+    parent.classList.add("ag-home-stage-active");
+    state.homeStageParent = parent;
+
+    if (!state.homeEnteredOnce) {
+      state.homeEnteredOnce = true;
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      if (!reduceMotion) {
+        parent.classList.add("ag-home-entering");
+        if (state.homeEnterTimer) clearTimeout(state.homeEnterTimer);
+        state.homeEnterTimer = setTimeout(() => {
+          state.homeEnterTimer = 0;
+          parent.classList.remove("ag-home-entering");
+        }, 460);
+      }
+    }
+
+    ensureTrajectoryShell(panel);
+    updateTrajectoryHead(panel);
+
+    const data = state.trajData;
+    const summary = data?.summary || {};
+    const items = Array.isArray(data?.trajectories) ? data.trajectories : [];
+    const renderSig = JSON.stringify({
+      lang: isEn() ? "en" : "zh",
+      range: state.trajRange,
+      view: state.trajView,
+      loading: state.trajLoading,
+      loaded: state.trajLoaded,
+      error: state.trajError,
+      available: data?.available,
+      summary,
+      items: items.map((it) => [it.id, it.status, it.updatedAt, it.stepCount, it.tokens, it.title]),
+    });
+    if (state.trajRenderSig === renderSig) return;
+    state.trajRenderSig = renderSig;
+
+    const bodySlot = panel.querySelector(".ag-traj-body-slot");
+    const summarySlot = panel.querySelector(".ag-traj-summary-slot");
+    if (!bodySlot || !summarySlot) return;
+
+    const isList = state.trajView === "list";
+    const isCurve = state.trajView === "curve";
+    let body = "";
+    let hasSummary = false;
+    state.curvePoints = [];
+    if (state.trajLoading && !state.trajLoaded && !data) {
+      body = `<div class="ag-traj-empty" role="status">${text("正在读取本地轨迹…", "Reading local trajectories…")}</div>`;
+    } else if (state.trajError) {
+      body = `<div class="ag-traj-empty" role="status">${text("暂时无法读取本地轨迹：", "Local trajectories are unavailable: ")}${esc(state.trajError)}<br>${text("未生成替代数据，可点击刷新重试。", "No substitute data was generated. Retry with refresh.")}</div>`;
+    } else if (!data || data.available !== true) {
+      body = `<div class="ag-traj-empty" role="status">${text("本地轨迹暂不可用", "Local trajectory data is unavailable")}<br>${text("未找到可读取的任务或 transcript；不展示模拟数据。", "No readable tasks or transcripts were found; no simulated data is shown.")}</div>`;
+    } else if (isList) {
+      if (!items.length) {
+        body = `<div class="ag-traj-empty" role="status">${text("当前时间范围内没有轨迹记录", "No trajectories in this time range")}<br>${text("可切换时间范围查看其他真实记录。", "Choose another time range to view other real records.")}</div>`;
+      } else {
+        body = `<div class="ag-traj-list ag-traj-stage-fade">${items.map((item) => {
+          const status = ["active", "completed", "pending", "error", "unknown"].includes(item.status) ? item.status : "unknown";
+          const detail = trajectoryStatus(status) + " · " + int(item.stepCount) + text(" 步", " steps") + " · " + compact(item.tokens) + " tok";
+          return `<button type="button" class="ag-traj-row" data-traj-id="${esc(item.id)}" title="${esc(item.id)}"><i class="ag-traj-dot" data-status="${status}"></i><span><span class="ag-traj-name">${esc(item.title || item.id)}</span><span class="ag-traj-detail">${esc(detail)}</span></span><time class="ag-traj-time" datetime="${esc(item.updatedAt)}">${esc(trajectoryTime(item.updatedAt))}</time></button>`;
+        }).join("")}</div>`;
+      }
+      hasSummary = true;
+    } else if (isCurve) {
+      body = renderUsageCurve(summary);
+      hasSummary = true;
+    } else {
+      const cells = buildHeatmapCells(summary);
+      const monthHeaderHtml = buildHeatmapMonthHeader(cells);
+      const weekdayLabels = isEn() ? ["M", "", "W", "", "F", "", ""] : ["一", "", "三", "", "五", "", ""];
+      const weekdaysHtml = `<div class="ag-hm-weekdays" aria-hidden="true">${weekdayLabels.map((lbl) => `<span>${lbl}</span>`).join("")}</div>`;
+      const cellHtml = cells.map((cell, idx) => {
+        const col = Math.floor(idx / 7);
+        const tip = cell.future ? "" : `${cell.date} · ${compact(cell.tokens)} tok · ${cell.count}${text(" 步", " steps")}`;
+        return `<div class="ag-hm-cell" style="--col:${col}" data-level="${cell.level}" data-date="${cell.date}" data-tokens="${cell.tokens}" data-count="${cell.count}"${cell.today ? ' data-today="true"' : ""}${cell.future ? ' data-future="true" aria-hidden="true"' : ` title="${esc(tip)}" aria-label="${esc(tip)}"`}></div>`;
+      }).join("");
+      body = `<div class="ag-traj-heatmap-wrap ag-traj-stage-fade"><div class="ag-traj-heatmap-tray">${monthHeaderHtml}<div class="ag-hm-body">${weekdaysHtml}<div class="ag-traj-heatmap" role="grid" aria-label="${text("近 30 周活跃热力图", "Last 30 weeks activity heatmap")}">${cellHtml}</div></div></div><div class="ag-hm-tip" role="tooltip"></div></div>`;
+      hasSummary = true;
+    }
+
+    bodySlot.innerHTML = body;
+    if (hasSummary) {
+      const targetMetrics = {
+        totalTokens: int(summary.totalTokens),
+        totalTrajectories: int(summary.totalTrajectories),
+        totalMessages: int(summary.totalMessages),
+      };
+      summarySlot.innerHTML = renderTrajectorySummary(summary, state.hasDisplayedMetrics ? state.displayedMetrics : targetMetrics);
+      animateSummaryCounters(panel, targetMetrics);
+    } else {
+      summarySlot.innerHTML = "";
+      state.hasDisplayedMetrics = false;
+    }
+
+    if (!isList && !isCurve && hasSummary && state.trajShouldWave) {
+      state.trajShouldWave = false;
+      const grid = panel.querySelector(".ag-traj-heatmap");
+      const reduceMotion = document.hidden || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      if (grid && !reduceMotion) {
+        grid.classList.add("is-refreshing");
+        if (state.refreshWaveTimer) clearTimeout(state.refreshWaveTimer);
+        state.refreshWaveTimer = setTimeout(() => {
+          state.refreshWaveTimer = 0;
+          grid.classList.remove("is-refreshing");
+        }, 320);
+      }
+    }
+
+    requestAnimationFrame(() => syncRangeIndicator(panel));
+  }
+
   function teardown() {
+    if (state.counterRaf) {
+      cancelAnimationFrame(state.counterRaf);
+      state.counterRaf = 0;
+    }
+    if (state.refreshWaveTimer) {
+      clearTimeout(state.refreshWaveTimer);
+      state.refreshWaveTimer = 0;
+    }
+    removeNode(TRAJ_ID);
+    clearHomeStage();
+    state.trajRenderSig = "";
+    state.hasDisplayedMetrics = false;
     removeNode(BAR_ID);
     removeNode(TASK_ID);
     removeNode(GOAL_ID);
@@ -871,6 +2009,7 @@
 
   function renderAll() {
     const view = buildView(state.session);
+    renderTrajectories();
     if (!state.cascadeId) {
       teardown();
       return;
@@ -903,6 +2042,8 @@
         state.session = null;
         teardown();
       }
+      renderTrajectories();
+      if (isDefaultConversationView() && !document.hidden) fetchTrajectories(false);
       return;
     }
     if (id !== state.cascadeId) {
@@ -932,7 +2073,12 @@
     state.clockTimer = bus
       ? bus.onTick("telemetry-clock", 20000, () => { if (!document.hidden) renderClock(); })
       : setInterval(() => { if (!document.hidden) renderClock(); }, 20000);
-    window.addEventListener("resize", () => { positionPopover(); renderClock(); }, { passive: true });
+    window.addEventListener("resize", () => {
+      positionPopover();
+      renderClock();
+      const traj = document.getElementById(TRAJ_ID);
+      if (traj) syncRangeIndicator(traj);
+    }, { passive: true });
     window.addEventListener("popstate", () => { state.lastPath = location.pathname; tick(); });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
@@ -942,7 +2088,7 @@
     });
     document.addEventListener("ag-config-updated", (event) => {
       const patch = event.detail || {};
-      if (["telemetryBar", "telemetryShowCost", "taskProgressBar", "quickGoalPill", "ambientClock", "language"].some((key) => Object.prototype.hasOwnProperty.call(patch, key))) {
+      if (["telemetryBar", "telemetryShowCost", "taskProgressBar", "quickGoalPill", "ambientClock", "activeTrajectories", "language"].some((key) => Object.prototype.hasOwnProperty.call(patch, key))) {
         renderAll();
       }
     });
@@ -982,6 +2128,9 @@
     removeNode(STYLE_ID);
     removeNode(TOAST_ID);
     delete window.__agTelemetryInstalled;
+    delete window.__agTelemetryPanelsInstalled;
+    delete window.__agTelemetryDispose;
+    delete window.__agTelemetry;
   }
 
   window.__agTelemetryDispose = dispose;
@@ -1006,5 +2155,23 @@
       if (pill) showPanel(panel, pill, true);
     },
     closePanel: () => hidePanel(true),
+    refreshTrajectories: () => fetchTrajectories(true),
+    formatModelName,
+    buildUsageCurveSeries,
+    monotoneCubicPath,
+    setTrajView: (view) => {
+      if (view === "grid" || view === "curve") {
+        state.trajChartMode = view;
+        saveChartMode(view);
+        state.trajView = view;
+        renderTrajectories();
+      } else if (view === "list") {
+        state.trajView = "list";
+        renderTrajectories();
+      }
+    },
+    compactCache,
+    trajectoryState: () => ({ loading: state.trajLoading, loaded: state.trajLoaded, error: state.trajError, range: state.trajRange, view: state.trajView, chartMode: state.trajChartMode, data: state.trajData }),
+    compactionState: () => ({ compacting: state.compacting, feedback: state.compactFeedback }),
   };
 })();

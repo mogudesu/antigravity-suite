@@ -2,6 +2,7 @@
 """Playwright regression & lifecycle test for Stage 1: Composer 3 Entrances (v5.3.0)."""
 
 import json
+import os
 import re
 import struct
 import sys
@@ -110,7 +111,7 @@ def main():
     }
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=True, **({"executable_path": os.environ["AG_TEST_CHROMIUM"]} if os.environ.get("AG_TEST_CHROMIUM") else {}))
         context = browser.new_context(viewport={"width": 1280, "height": 860})
         context.set_default_timeout(5000)
         page = context.new_page()
@@ -232,8 +233,8 @@ def main():
           triggers: Array.from(document.querySelectorAll('[data-ag-composer-action="toggle-panel"]')).map(el => el.getAttribute('data-ag-panel')),
           panels: Array.from(document.querySelectorAll('[data-ag-panel-id]')).map(el => el.getAttribute('data-ag-panel-id'))
         })""")
-        check("UI 5.3.0 mounts all 3 triggers and panels with clean lifecycle & flags legacy doc",
-              init_info["version"] == "5.3.0"
+        check("UI 6.0.4 mounts all 3 triggers and panels with clean lifecycle & flags legacy doc",
+              init_info["version"] == "6.0.4"
               and init_info["cleanLifecycle"] is True
               and init_info["dirtyDocument"] is True
               and init_info["triggers"] == ["plugins", "prompts", "mcp"]
@@ -439,13 +440,13 @@ def main():
         state_box["mcp_delay_ms"] = 400
         page.click('[data-ag-panel="mcp"]')
         page.wait_for_timeout(30)
-        upgraded_src = patched_ui_src.replace("const UI_VERSION = '5.3.0';", "const UI_VERSION = '5.3.9';")
+        upgraded_src = patched_ui_src.replace("const UI_VERSION = '6.0.4';", "const UI_VERSION = '6.0.9';")
         page.add_script_tag(content=upgraded_src)
         page.wait_for_timeout(80)
         state_box["mcp_delay_ms"] = 0
         upgrade_stats = page.evaluate("() => window.__agUiLifecycleStats()")
-        check("Version upgrade disposes old instance, clears controllers/listeners, installs 5.3.9",
-              upgrade_stats["version"] == "5.3.9" and upgrade_stats["listeners"] == stats_before["listeners"],
+        check("Version upgrade disposes old instance, clears controllers/listeners, installs 6.0.9",
+              upgrade_stats["version"] == "6.0.9" and upgrade_stats["listeners"] == stats_before["listeners"],
               {"stats_before": stats_before, "upgrade_stats": upgrade_stats})
 
         # Verify click toggle stays 1x after version upgrade
