@@ -32,7 +32,7 @@ function tryCompile(label, source) {
 
 // 1. Version check
 const pluginMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
-check('plugin.json version is 1.2.1', pluginMeta.version === '1.2.1', pluginMeta.version);
+check('plugin.json version is 1.2.2', pluginMeta.version === '1.2.2', pluginMeta.version);
 
 // 2. Individual evaluated script templates compile cleanly under vm.Script
 const bootBytes = Buffer.byteLength(applyMod.BOOT_VEIL_PRELOAD_SCRIPT, 'utf8');
@@ -221,6 +221,14 @@ check('running-radar.js anchors #ag-running-radar outside sidebar-navigation-ite
   radarSource.includes('window.__agRunningRadarDispose()') &&
   radarSource.includes('navLink.closest(\'[data-testid="sidebar-navigation-items"]\')') &&
   radarSource.includes('new AbortController()'));
+
+// 9. Main conversation viewport has zero top feathering mask (top edge stays 100% opaque & crisp)
+const generatedCss = applyMod.generateThemeCss('data:image/png;base64,iVBORw0KGgo=', { opacity: 0.72, blur: 12 });
+check('Main conversation viewport removes top feathering mask and preserves user-input-step top spacing',
+  !generatedCss.includes('transparent 0px, #000 36px') &&
+  generatedCss.includes('[data-testid="conversation-view"]') &&
+  generatedCss.includes('linear-gradient(to bottom, #000 0px, #000 calc(100% - 16px), transparent 100%)') &&
+  generatedCss.includes('padding: 14px 0 0 0 !important;'));
 
 const failed = results.filter((r) => !r.ok);
 console.log(JSON.stringify({

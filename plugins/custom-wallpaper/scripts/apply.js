@@ -886,11 +886,15 @@ function generateThemeCss(dataUri, cfg) {
       padding-bottom: 140px !important;
     }
 
-    /* 3. 主对话滚动区：顶部渐隐防穿帮 + AI 回复微晶底衬 */
-    .isolate.h-full.overflow-y-auto,
-    main > div[style*="overflow"] {
-      mask-image: linear-gradient(to bottom, transparent 0px, #000 36px, #000 calc(100% - 20px), transparent 100%) !important;
-      -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 36px, #000 calc(100% - 20px), transparent 100%) !important;
+    /* 3. 主对话滚动区：顶部 0 羽化完整清晰显示 + 仅底部紧邻输入框轻微渐隐 */
+    [data-testid="conversation-view"] {
+      mask-image: none !important;
+      -webkit-mask-image: none !important;
+    }
+
+    [data-testid="autoscroll-viewport"] {
+      mask-image: linear-gradient(to bottom, #000 0px, #000 calc(100% - 16px), transparent 100%) !important;
+      -webkit-mask-image: linear-gradient(to bottom, #000 0px, #000 calc(100% - 16px), transparent 100%) !important;
     }
 
     /* AI 回复正文容器：高质感半透暗紫底衬，高频滚动区禁用 backdrop-filter */
@@ -5580,13 +5584,13 @@ function generateThemeCss(dataUri, cfg) {
       -webkit-backdrop-filter: none !important;
     }
 
-    /* 用户气泡：外层 user-input-step 只负责布局，真正的气泡画在内层 frame 上 */
+    /* 用户气泡：外层 user-input-step 只负责布局，保留顶部呼吸间距，真正的气泡画在内层 frame 上 */
     [data-testid="user-input-step"] {
       background: transparent !important;
       background-image: none !important;
       border: 0 !important;
       border-radius: 0 !important;
-      padding: 0 !important;
+      padding: 14px 0 0 0 !important;
       box-shadow: none !important;
       backdrop-filter: none !important;
       -webkit-backdrop-filter: none !important;

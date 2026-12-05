@@ -1,47 +1,47 @@
 {
   "name": "antigravity-custom-wallpaper",
   "displayName": "Antigravity 星夜美化-mogu",
-  "version": "1.2.1",
-  "publishedAt": "2026-12-05T18:13:25.413Z",
-  "notes": "Antigravity 星夜美化-mogu v1.2.1（running-radar v3.1.0 / UI v6.0.4 / memory-page v1.1.0）\n- 修复左上角「记忆管理」与「运行中对话」反复上下切换位置的问题：running-radar.js 新增 resolveNavGroup() 挂载到 [data-testid=\"sidebar-navigation-items\"] 外侧（px-2 内紧随其后），与 memory-page.js 彻底分层解耦\n- running-radar.js 升级版本号热替换守卫（RADAR_VERSION = 3.1.0）与 AbortController 监听清理，避免热更新残留旧定时器\n- payload-compile.test.js 补充侧栏锚点与热替换回归测试（11/11 通过）",
-  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-starlight-mogu-1.2.1.zip",
-  "sha256": "e0086b72d6bf0daa1e1cd202a4b88550d095de0c664db955039127c59e6c13e5",
+  "version": "1.2.2",
+  "publishedAt": "2026-12-05T18:37:27.437Z",
+  "notes": "Antigravity 星夜美化-mogu v1.2.2（UI v6.0.4 / running-radar v3.1.0 / memory-page v1.1.0）\n- 彻底移除主对话窗口顶部 36px 双重羽化遮罩：conversation-view 禁用 mask-image，仅在 autoscroll-viewport 底部紧邻输入框保留 16px 柔和渐隐，顶部首条消息与首行文字 100% 完整清晰显示\n- 恢复用户消息气泡 [data-testid=\"user-input-step\"] 顶部 14px 呼吸间距，避免首条气泡贴顶\n- payload-compile.test.js 补充顶部零羽化回归测试（12/12 通过）",
+  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-starlight-mogu-1.2.2.zip",
+  "sha256": "49ff965dc63cfce4b639712504f2bf1e8421ec7c4c5e240626f8624454f38a62",
   "minAppVersion": "2.28.0",
   "components": [
     {
       "name": "antigravity-custom-wallpaper",
       "displayName": "Antigravity 星夜美化-mogu",
-      "version": "1.2.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-starlight-mogu-1.2.1.zip",
-      "sha256": "e0086b72d6bf0daa1e1cd202a4b88550d095de0c664db955039127c59e6c13e5"
+      "version": "1.2.2",
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-starlight-mogu-1.2.2.zip",
+      "sha256": "49ff965dc63cfce4b639712504f2bf1e8421ec7c4c5e240626f8624454f38a62"
     },
     {
       "name": "mnemon",
       "displayName": "antigravity长期记忆-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-mnemon-1.0.2.zip",
-      "sha256": "3e23d5179f0e945eb9afa5359c4e25ff96b28b15c5a8c2fcf1890cea7132a1d6"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-mnemon-1.0.2.zip",
+      "sha256": "0d946eac70ae0bf05c6e05930f4289b5c54d1ac200fd899e13223f2cc4f095d0"
     },
     {
       "name": "computer-use",
       "displayName": "antigravity computer use-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-computer-use-1.0.2.zip",
-      "sha256": "d103bb1b637757478fc4cab8e21cb7213418abf6994b1e6cfe0665db18a2648b"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-computer-use-1.0.2.zip",
+      "sha256": "91be172fc551a2d72d542b5978370f90b38dd123ff384ccb5dc8caa126a98c5d"
     },
     {
       "name": "antigravity-browser-bridge",
       "displayName": "antigravity浏览器控制与录制回放（Edge / Chrome）",
       "version": "1.9.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-browser-bridge-1.9.1.zip",
-      "sha256": "9b866d4d15832b9e324949eecdf47cd0174b1039bcc1b75f11bcc3c042da3bb9"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-browser-bridge-1.9.1.zip",
+      "sha256": "72606bd9e515e1380d471b6a27fb5a1566ea2181e3d9858a167d7fb259dbc596"
     },
     {
       "name": "antigravity-remote-mogu",
       "displayName": "antigravity远程-mogu",
       "version": "0.1.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-remote-mogu-0.1.1.zip",
-      "sha256": "54121931cc01a9c09d4a5723329bd319609e9fcef2dc29683e8bad07a5dde2ac"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.2/antigravity-remote-mogu-0.1.1.zip",
+      "sha256": "da6d6e27a4bc876d438a500137260d962e7bd1e263b3f7ab14722f79a5b55c2a"
     }
   ]
 }
