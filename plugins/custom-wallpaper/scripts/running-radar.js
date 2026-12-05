@@ -8,8 +8,15 @@
  * 不展开项目文件夹即可跳转；Alt+R 轮巡。
  */
 (function () {
-  if (window.__agRunningRadarInstalled) return;
-  window.__agRunningRadarInstalled = true;
+  const RADAR_VERSION = "3.1.0";
+  if (window.__agRunningRadarInstalled === RADAR_VERSION) {
+    if (typeof window.__agRunningRadarRefresh === "function") window.__agRunningRadarRefresh();
+    return;
+  }
+  if (window.__agRunningRadarInstalled && typeof window.__agRunningRadarDispose === "function") {
+    try { window.__agRunningRadarDispose(); } catch (error) {}
+  }
+  window.__agRunningRadarInstalled = RADAR_VERSION;
 
   const RUNNING = new Set([
     "CASCADE_RUN_STATUS_RUNNING",
@@ -271,11 +278,38 @@
     document.head.appendChild(style);
   }
 
-  function ensureHost() {
-    const navLink = document.querySelector('.bg-sidebar a[href="/customizations"]');
-    const group = navLink?.parentElement;
+  function resolveNavGroup() {
+    const navLink = document.querySelector('.bg-sidebar a[href="/customizations"], .bg-sidebar [data-testid="plugins-button"]');
+    if (!navLink) return null;
+    const sidebar = navLink.closest(".bg-sidebar");
+    // 新版 Antigravity 将插件按钮包裹在横向 div.group/plugin-row 中，
+    // 外层垂直导航容器是 [data-testid="sidebar-navigation-items"]；
+    // 必须将雷达挂在导航容器外侧紧邻其后，避免与 memory-page.js 在容器内部争抢插入锚点导致上下互换。
+    let group = navLink.closest('[data-testid="sidebar-navigation-items"]');
+    if (!group) {
+      const parent = navLink.parentElement;
+      if (
+        parent &&
+        parent !== sidebar &&
+        !parent.classList.contains("flex-col") &&
+        parent.parentElement &&
+        parent.parentElement !== sidebar &&
+        parent.parentElement.classList.contains("flex-col")
+      ) {
+        group = parent.parentElement;
+      } else {
+        group = parent;
+      }
+    }
     const rail = group?.parentElement;
-    if (!rail) return null;
+    if (!group || !rail || group === sidebar) return null;
+    return { group, rail };
+  }
+
+  function ensureHost() {
+    const anchor = resolveNavGroup();
+    if (!anchor) return null;
+    const { group, rail } = anchor;
     let host = document.getElementById(HOST_ID);
     if (!host) {
       host = document.createElement("section");
@@ -604,6 +638,11 @@
   }
 
   function bind() {
+    const lifecycle = typeof AbortController === "function" ? new AbortController() : null;
+    const sig = lifecycle ? { signal: lifecycle.signal } : undefined;
+    const captureSig = lifecycle ? { capture: true, signal: lifecycle.signal } : true;
+    const passiveSig = lifecycle ? { passive: true, signal: lifecycle.signal } : { passive: true };
+
     document.addEventListener("click", (event) => {
       const button = event.target.closest?.("button, [role=button]");
       if (!button) return;
@@ -615,7 +654,7 @@
       if (SEND_HINT.test(label) && button.closest(".no-focus-agent-input, [data-testid=composer], form")) {
         markTransient(true);
       }
-    }, true);
+    }, captureSig);
     document.addEventListener("keydown", (event) => {
       if (event.altKey && !event.ctrlKey && !event.metaKey && String(event.key).toLowerCase() === "r") {
         event.preventDefault();
@@ -627,22 +666,22 @@
         const editor = event.target.closest?.('[contenteditable="true"], textarea');
         if (editor) markTransient(true);
       }
-    }, true);
-    window.addEventListener("popstate", refresh);
+    }, captureSig);
+    window.addEventListener("popstate", refresh, sig);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") refresh();
-    });
+    }, sig);
     document.addEventListener("ag-config-updated", (event) => {
       const patch = event.detail || {};
       if (Object.prototype.hasOwnProperty.call(patch, "runningRadar") || Object.prototype.hasOwnProperty.call(patch, "hideRadarWhenIdle")) {
         render();
       }
       if (patch.language) render();
-    });
+    }, sig);
     window.addEventListener("resize", () => {
       closePopover();
       render();
-    }, { passive: true });
+    }, passiveSig);
     const radarTick = () => {
       if (document.visibilityState === "hidden") return;
       if (location.pathname !== state.lastPath) {
@@ -657,13 +696,20 @@
     };
     const bus = window.__agStarlightBus;
     state.timer = bus ? bus.onTick("running-radar", 1000, radarTick) : window.setInterval(radarTick, 1000);
+    window.__agRunningRadarRefresh = () => {
+      ensureHost();
+      render();
+    };
     window.__agRunningRadarDispose = () => {
       if (bus && typeof state.timer === "function") state.timer();
       else window.clearInterval(state.timer);
+      try { lifecycle?.abort(); } catch (error) {}
       document.getElementById(HOST_ID)?.remove();
       document.getElementById(POPOVER_ID)?.remove();
       document.getElementById(STYLE_ID)?.remove();
       delete window.__agRunningRadarInstalled;
+      delete window.__agRunningRadarRefresh;
+      delete window.__agRunningRadarDispose;
     };
     refresh();
   }

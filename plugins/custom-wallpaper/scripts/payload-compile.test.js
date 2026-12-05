@@ -30,9 +30,9 @@ function tryCompile(label, source) {
   }
 }
 
-// 1. Version lock
+// 1. Version check
 const pluginMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
-check('plugin.json stays locked at 1.2.0', pluginMeta.version === '1.2.0', pluginMeta.version);
+check('plugin.json version is 1.2.1', pluginMeta.version === '1.2.1', pluginMeta.version);
 
 // 2. Individual evaluated script templates compile cleanly under vm.Script
 const bootBytes = Buffer.byteLength(applyMod.BOOT_VEIL_PRELOAD_SCRIPT, 'utf8');
@@ -213,6 +213,14 @@ check('ui.html includes custom Starlight violet checkbox CSS (appearance: none, 
   uiHtml.includes('#6D28D9 0%, #8B5CF6 55%, #C4B5FD 100%') &&
   uiHtml.includes('transform: scale(0.92);') &&
   uiHtml.includes('.toggle-row input[type="checkbox"]:checked::after'));
+
+// 8. running-radar.js anchors outside [data-testid="sidebar-navigation-items"] with versioned hot-upgrade
+const radarSource = fs.readFileSync(path.join(HERE, 'running-radar.js'), 'utf8');
+check('running-radar.js anchors #ag-running-radar outside sidebar-navigation-items and supports versioned hot-reload',
+  radarSource.includes('const RADAR_VERSION = "3.1.0";') &&
+  radarSource.includes('window.__agRunningRadarDispose()') &&
+  radarSource.includes('navLink.closest(\'[data-testid="sidebar-navigation-items"]\')') &&
+  radarSource.includes('new AbortController()'));
 
 const failed = results.filter((r) => !r.ok);
 console.log(JSON.stringify({

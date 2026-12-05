@@ -1,47 +1,47 @@
 {
   "name": "antigravity-custom-wallpaper",
   "displayName": "Antigravity 星夜美化-mogu",
-  "version": "1.2.0",
-  "publishedAt": "2026-12-05T13:54:31.989Z",
-  "notes": "Antigravity 星夜美化-mogu v1.2.0（前端 UI v6.0.4 / 记忆入口 v1.1.0）\n- 动态视频壁纸全链路：支持 MP4/WebM/MOV/M4V 流式上传（上限 150MB）、HTTP Range 206 分段播放与首帧自动取色，窗口失焦自动暂停省电\n- 星夜星盘启动动画 & 无闪注入：升级为星夜紫×星夜金四层同心星盘织梦启幕动效，修复 ?tab=sidecar__ 匹配、零延迟注入与双击原生 EXE 偶发未加载问题\n- 界面兼容与细节精修：适配新版 Antigravity 顶部四排垂直导航并修复插件图标覆写；新增隐藏官方冬日雪景装饰开关（默认开启，展示时柔和星夜紫调并补齐汉化）；重构输入框黑曜金发送按钮、星云流光细边、侧栏平滑展开动效及 26 周热力图/用量曲线切换\n- 实时同步与稳定性：右侧控制面板 SSE 零延迟实时生效，修复模板字符串正则转义崩溃并新增 vm.Script 编译回归测试",
-  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-starlight-mogu-1.2.0.zip",
-  "sha256": "8e1ac2ecfbfae7db47accda001e238b18a9154fd2a02d1b793485d0b7026bc0f",
+  "version": "1.2.1",
+  "publishedAt": "2026-12-05T18:13:25.413Z",
+  "notes": "Antigravity 星夜美化-mogu v1.2.1（running-radar v3.1.0 / UI v6.0.4 / memory-page v1.1.0）\n- 修复左上角「记忆管理」与「运行中对话」反复上下切换位置的问题：running-radar.js 新增 resolveNavGroup() 挂载到 [data-testid=\"sidebar-navigation-items\"] 外侧（px-2 内紧随其后），与 memory-page.js 彻底分层解耦\n- running-radar.js 升级版本号热替换守卫（RADAR_VERSION = 3.1.0）与 AbortController 监听清理，避免热更新残留旧定时器\n- payload-compile.test.js 补充侧栏锚点与热替换回归测试（11/11 通过）",
+  "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-starlight-mogu-1.2.1.zip",
+  "sha256": "e0086b72d6bf0daa1e1cd202a4b88550d095de0c664db955039127c59e6c13e5",
   "minAppVersion": "2.28.0",
   "components": [
     {
       "name": "antigravity-custom-wallpaper",
       "displayName": "Antigravity 星夜美化-mogu",
-      "version": "1.2.0",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-starlight-mogu-1.2.0.zip",
-      "sha256": "8e1ac2ecfbfae7db47accda001e238b18a9154fd2a02d1b793485d0b7026bc0f"
+      "version": "1.2.1",
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-starlight-mogu-1.2.1.zip",
+      "sha256": "e0086b72d6bf0daa1e1cd202a4b88550d095de0c664db955039127c59e6c13e5"
     },
     {
       "name": "mnemon",
       "displayName": "antigravity长期记忆-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-mnemon-1.0.2.zip",
-      "sha256": "f5fd9304d96e5ca23a124cc39de45c2fa1212c2f8457410bc27682d4dfb2d477"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-mnemon-1.0.2.zip",
+      "sha256": "3e23d5179f0e945eb9afa5359c4e25ff96b28b15c5a8c2fcf1890cea7132a1d6"
     },
     {
       "name": "computer-use",
       "displayName": "antigravity computer use-mogu",
       "version": "1.0.2",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-computer-use-1.0.2.zip",
-      "sha256": "3923e0ea4c45e908f44bf42ea86ac73b0d71f25458e9bf8f608bc7a6c737c2de"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-computer-use-1.0.2.zip",
+      "sha256": "d103bb1b637757478fc4cab8e21cb7213418abf6994b1e6cfe0665db18a2648b"
     },
     {
       "name": "antigravity-browser-bridge",
       "displayName": "antigravity浏览器控制与录制回放（Edge / Chrome）",
       "version": "1.9.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-browser-bridge-1.9.1.zip",
-      "sha256": "ce04d249779511c5e09b3d33dec9ae814da2a96179eda7c2eb839eb76bb91bc1"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-browser-bridge-1.9.1.zip",
+      "sha256": "9b866d4d15832b9e324949eecdf47cd0174b1039bcc1b75f11bcc3c042da3bb9"
     },
     {
       "name": "antigravity-remote-mogu",
       "displayName": "antigravity远程-mogu",
       "version": "0.1.1",
-      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.0/antigravity-remote-mogu-0.1.1.zip",
-      "sha256": "db4f318812203a100498fd792e1ec8c50d2155cebdf9f71f526d8406a17adf74"
+      "zipUrl": "https://github.com/mogudesu/antigravity-suite/releases/download/v1.2.1/antigravity-remote-mogu-0.1.1.zip",
+      "sha256": "54121931cc01a9c09d4a5723329bd319609e9fcef2dc29683e8bad07a5dde2ac"
     }
   ]
 }
